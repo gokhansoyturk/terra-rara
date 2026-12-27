@@ -14,7 +14,10 @@
 <p>
   <a href="https://terra-rara.vercel.app"><img src="https://img.shields.io/badge/Live_Demo-terra--rara.vercel.app-0969da?style=for-the-badge&logo=vercel&logoColor=white" alt="Live Demo" /></a>
   <a href="https://ifieryarrows-copper-mind.hf.space/api/docs"><img src="https://img.shields.io/badge/API_Docs-FastAPI_Swagger-10b981?style=for-the-badge&logo=fastapi&logoColor=white" alt="API Docs" /></a>
-  <a href="https://github.com/ifieryarrows/terra-rara/actions/workflows/tests.yml"><img src="https://img.shields.io/github/actions/workflow/status/ifieryarrows/terra-rara/tests.yml?branch=main&style=for-the-badge&label=CI_Tests" alt="CI Tests" /></a>
+  <a href="https://github.com/gokhansoyturk/terra-rara/actions/workflows/tests.yml"><img src="https://img.shields.io/github/actions/workflow/status/gokhansoyturk/terra-rara/tests.yml?branch=main&style=for-the-badge&label=CI_Tests" alt="CI Tests" /></a>
+  <a href="https://pypi.org/project/anti-tiny-eval/"><img src="https://img.shields.io/pypi/v/anti-tiny-eval?style=for-the-badge&label=anti-tiny-eval&color=3775A9" alt="PyPI anti-tiny-eval" /></a>
+  <a href="https://papers.ssrn.com/sol3/papers.cfm?abstract_id=7869918"><img src="https://img.shields.io/badge/SSRN-7869918-1f4e79?style=for-the-badge" alt="SSRN Preprint" /></a>
+  <a href="https://doi.org/10.5281/zenodo.25667136"><img src="https://img.shields.io/badge/DOI-10.5281%2Fzenodo.25667136-blue?style=for-the-badge" alt="Zenodo DOI" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-e29a5f?style=for-the-badge" alt="License: MIT" /></a>
 </p>
 
@@ -47,7 +50,7 @@ Terra Rara forecasts COMEX copper futures (`HG=F`) **returns** — never raw unn
 
 - **Zero-leakage by design:** Weekend ghost bars (`dayofweek >= 5`) are stripped across ingestion, features, and DB cleanup; causal daily targets avoid 1-day double shifts; `Chronos` calls enforce `cross_learning=False`.
 - **Two-pillar physical & macro grounding:** Live LME warehouse stocks (`4,036` weekday rows in Postgres), Cash–3M spread (horizon-inverted `-1` on 5D vs. `+1` on 60D–120D), CFTC COT crowding, COMEX–LME arbitrage, and official **OECD SDMX CLI** series.
-- **Anti-`TinyBenchmaxxing` honesty:** Models are judged on directional decision utility (`RealHit40`, `TinyFalseHit`, 5-offset post-cost Sharpe, `CSCV PBO`, `DSR`, `90% MCS`) rather than near-zero `MAE` tricks.
+- **Anti-`TinyBenchmaxxing` honesty:** Powered by [`anti-tiny-eval`](https://pypi.org/project/anti-tiny-eval/) (`pip install anti-tiny-eval`; companion preprint [SSRN 7869918](https://papers.ssrn.com/sol3/papers.cfm?abstract_id=7869918) · [Zenodo DOI](https://doi.org/10.5281/zenodo.25667136)), enforcing zero-parameter 3-way `DV` decomposition, domain-guarded `FZ0`, `cross_learning` perturbation tests, `RealHit40`, `TinyFalseHit`, 5-offset post-cost Sharpe, `CSCV PBO`, `DSR`, and `90% MCS` rather than near-zero `MAE` tricks.
 - **Graceful fail-open resilience:** Upstream LLM outages fall back to OpenRouter → FinBERT / rule templates; optional explanations (`/api/explain/{symbol}`) and `Chronos-2` fail open without breaking pipeline continuity.
 
 ## Architecture
@@ -143,7 +146,7 @@ Evaluated across **70+ models and 98+ strategy variants**: an 8-fold purged expa
 **Prerequisites:** Python 3.11+ (`py -3` on Windows), Node.js 18+, PostgreSQL / Supabase URI, optional `IFM_API_KEY` / `OPENROUTER_API_KEY` / `FRED_API_KEY` / `HF_TOKEN`.
 
 ```bash
-git clone https://github.com/ifieryarrows/terra-rara.git
+git clone https://github.com/gokhansoyturk/terra-rara.git
 cd terra-rara
 
 # 1. Backend (snapshot-only API on http://localhost:8000)

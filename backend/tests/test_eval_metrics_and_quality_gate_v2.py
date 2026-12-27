@@ -405,3 +405,123 @@ def test_long_term_quality_gate_brier_vs_prior_warning():
     assert rep_warn.passed is True
     assert any("Brier=0.6750 > Prior=0.6650" in w for w in rep_warn.warnings)
 
+
+def test_dv_decomposition_exact_identity_and_shrinkage_classifier():
+    from app.eval_metrics import classify_shrinkage_regime, dv_decomposition_metrics
+
+    rng = np.random.default_rng(2026)
+    y = rng.normal(0.0, 0.04, size=400)
+    yhat = 0.6 * y + rng.normal(0.0, 0.025, size=400)
+    sigma = np.full(len(y), 0.03, dtype=np.float64)
+
+    dv = dv_decomposition_metrics(y, yhat, sigma=sigma, tau=1.0)
+    assert dv["n_events"] >= 100
+    assert dv["dv_total"] == pytest.approx(
+        dv["dv_cap"] + dv["dv_tiny"] + dv["dv_over"], abs=1e-12
+    )
+    assert (
+        dv["dv_capture_share"] + dv["dv_tiny_illusion_share"] + dv["dv_overshoot_share"]
+    ) == pytest.approx(1.0, abs=1e-12)
+    assert 0.0 <= dv["auc_cap"] <= 1.0
+    assert np.isfinite(dv["cmdv"])
+
+    assert classify_shrinkage_regime(0.10, 2.5, 0.4, 0.1) == "OVER_DISPERSED"
+    assert classify_shrinkage_regime(0.10, 0.5, 1.0, 0.6) == "OVER_DISPERSED"
+    assert classify_shrinkage_regime(0.01, 0.10, 0.0, 0.0) == "ZERO_SKILL_SHRINKAGE"
+    assert classify_shrinkage_regime(0.15, 0.03, 1.5, 0.0) == "EXCESS_SHRINKAGE"
+    assert classify_shrinkage_regime(0.15, 0.12, 3.0, 0.0) == "EXCESS_SHRINKAGE"
+    assert classify_shrinkage_regime(0.20, 0.20, 1.0, 0.0) == "RATIONAL_BAYES"
+    assert classify_shrinkage_regime(0.00, 0.80, 0.0, 0.0) == "ZERO_SKILL_NOISY"
+    assert classify_shrinkage_regime(0.10, 0.20, 0.2, 0.0) == "MODERATE_MISCALIBRATION"
+
+
+def test_fz0_loss_properness_and_domain_guard():
+    from app.eval_metrics import fz0_loss, var_es_from_quantiles
+
+    rng = np.random.default_rng(42)
+    sig = 0.03
+    y = rng.normal(0.0, sig, size=2000)
+    v_true = np.full_like(y, -1.6449 * sig)
+    e_true = np.full_like(y, -2.0627 * sig)
+    l_true = fz0_loss(y, v_true, e_true, alpha=0.05)
+    l_narrow = fz0_loss(y, v_true * 0.4, e_true * 0.4, alpha=0.05)
+    l_wide = fz0_loss(y, v_true * 2.0, e_true * 2.0, alpha=0.05)
+    assert l_true is not None and l_narrow is not None and l_wide is not None
+    assert l_true < l_narrow
+    assert l_true < l_wide
+
+    # Domain guard drops near-zero/positive ES rows and returns None when < 10 valid remain
+    assert fz0_loss(y[:20], np.zeros(20), np.full(20, -1e-4), alpha=0.05) is None
+    qs7 = (0.02, 0.10, 0.25, 0.50, 0.75, 0.90, 0.98)
+    qm7 = np.tile(np.array([-0.06, -0.04, -0.02, 0.0, 0.02, 0.04, 0.06]), (10, 1))
+    v7, e7 = var_es_from_quantiles(qm7, qs7, alpha=0.05)
+    assert np.all(e7 <= v7)
+    qs5 = (0.10, 0.25, 0.50, 0.75, 0.90)
+    qm5 = np.tile(np.array([-0.04, -0.02, 0.0, 0.02, 0.04]), (10, 1))
+    v5, e5 = var_es_from_quantiles(qm5, qs5, alpha=0.05)
+    assert np.all(e5 <= v5)
+
+
+def test_lt_quality_gate_theorem1_rational_bayes_vs_excess_shrinkage():
+    from deep_learning.training.metrics import compute_weekly_metrics
+
+    bayes_lt = {
+        "n_purged_oos_samples": 160,
+        "directional_accuracy": 0.56,
+        "mae_vs_naive_zero": 0.98,
+        "pi80_coverage": 0.80,
+        "sharpe_ratio": 0.30,
+        "sized_sharpe_ratio": 0.35,
+        "magnitude_ratio": 0.20,
+        "dispersion_ratio": 0.20,
+        "pearson_r": 0.20,
+        "quantile_crossing_rate": 0.0,
+        "crps_skill": 0.015,
+        "mz_beta": 1.02,
+        "real_hit_40": 0.05,
+        "tiny_false_hit_rate": 0.62,
+    }
+    rep_bayes = evaluate_long_term_quality_gate(bayes_lt, "20D")
+    assert rep_bayes.passed is True
+    assert rep_bayes.diagnostics["shrinkage_regime"] == "RATIONAL_BAYES"
+    assert any("Theorem1RationalBayesShrinkage" in w for w in rep_bayes.warnings)
+
+    excess_lt = {
+        "n_purged_oos_samples": 160,
+        "directional_accuracy": 0.56,
+        "mae_vs_naive_zero": 0.99,
+        "pi80_coverage": 0.80,
+        "sharpe_ratio": 0.25,
+        "magnitude_ratio": 0.10,
+        "dispersion_ratio": 0.05,
+        "pearson_r": 0.18,
+        "quantile_crossing_rate": 0.0,
+        "crps_skill": 0.005,
+        "mz_beta": 12.0,
+        "dv_tiny_illusion_share": 0.96,
+    }
+    rep_excess = evaluate_long_term_quality_gate(excess_lt, "60D")
+    assert rep_excess.passed is False
+    assert rep_excess.diagnostics["shrinkage_regime"] == "EXCESS_SHRINKAGE"
+    assert any("TinyBenchmaxxing ExcessShrinkage" in r for r in rep_excess.blocking_reasons)
+
+    # Weekly metrics stay strictly numeric and surface shrinkage regime in QualityGateReport
+    rng = np.random.default_rng(11)
+    y_path = rng.normal(0.0, 0.015, size=(60, 5))
+    daily_med = 0.05 * y_path
+    offsets = np.array([-0.03, -0.02, -0.01, 0.0, 0.01, 0.02, 0.03])[None, None, :]
+    q_path = daily_med[:, :, None] + offsets
+    wm = compute_weekly_metrics(
+        y_path,
+        q_path,
+        horizon=5,
+        already_ordered=True,
+        empirical_train_weekly=y_path.sum(axis=1),
+    )
+    assert all(isinstance(v, (int, float)) for v in wm.values())
+    assert "weekly_dv_capture_share" in wm
+    assert "weekly_auc_cap" in wm
+    assert "weekly_fz0_loss_05" in wm
+    rep_w = evaluate_quality_gate_v2({**BASE_WEEKLY_METRICS, **wm})
+    assert rep_w.diagnostics["weekly_shrinkage_regime"] is not None
+

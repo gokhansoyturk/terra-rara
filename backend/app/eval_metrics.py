@@ -11,6 +11,13 @@ from itertools import combinations
 from typing import Iterable, Optional
 
 import numpy as np
+from anti_tiny_eval import (
+    dv_decomposition_metrics as _ate_dv_decomposition_metrics,
+    fz0_loss as _ate_fz0_loss,
+)
+from anti_tiny_eval.dv_decomposition import (
+    _classify_shrinkage_regime as _ate_classify_shrinkage_regime,
+)
 from scipy import stats
 
 
@@ -519,3 +526,133 @@ def scenario_active_metrics(
         "scenario_profit_factor": round(pf, 4),
         "scenario_expectancy_pct": round(float(np.mean(signed_ret)), 4),
     }
+
+
+def dv_decomposition_metrics(
+    y: np.ndarray,
+    yhat: np.ndarray,
+    sigma: Optional[np.ndarray] = None,
+    tau: float = 1.0,
+) -> dict[str, float]:
+    """Exact zero-parameter 3-way Blaskowitz-Herwartz DV decomposition and AUC_cap.
+
+    Delegates pointwise mathematics to ``anti_tiny_eval.dv_decomposition_metrics``
+    while preserving CopperMind's event-count fallback: when ``sigma`` is provided
+    with matching length and ``tau > 0``, filters to ``|y| / max(sigma, 1e-6) >= tau``
+    only if at least 5 events qualify, otherwise falls back to all valid non-zero rows.
+    """
+    y_arr = np.asarray(y, dtype=np.float64).reshape(-1)
+    p_arr = np.asarray(yhat, dtype=np.float64).reshape(-1)
+    mask = np.isfinite(y_arr) & np.isfinite(p_arr) & (np.abs(y_arr) > 1e-12)
+    sc_arg: Optional[np.ndarray] = None
+    eff_tau = 0.0
+    if sigma is not None:
+        sc = np.asarray(sigma, dtype=np.float64).reshape(-1)
+        if len(sc) == len(y_arr):
+            sc_valid = np.isfinite(sc) & (sc > 0.0)
+            evt_mask = mask & sc_valid
+            if int(np.sum(evt_mask)) >= 1:
+                sc_arg = sc
+                if tau > 0.0:
+                    tau_mask = evt_mask & ((np.abs(y_arr) / np.maximum(sc, 1e-6)) >= float(tau))
+                    if int(np.sum(tau_mask)) >= 5:
+                        eff_tau = float(tau)
+    res = _ate_dv_decomposition_metrics(y_arr, p_arr, sigma=sc_arg, tau=eff_tau)
+    ev = res["event"]
+    return {
+        "dv_total": float(ev["dv_total"]),
+        "dv_cap": float(ev["dv_cap"]),
+        "dv_tiny": float(ev["dv_tiny"]),
+        "dv_over": float(ev["dv_over"]),
+        "dv_capture_share": float(ev["dv_capture_share"]),
+        "dv_tiny_illusion_share": float(ev["dv_tiny_illusion_share"]),
+        "dv_overshoot_share": float(ev["dv_overshoot_share"]),
+        "auc_cap": float(ev["auc_cap"]),
+        "cmdv": float(ev["cmdv"]),
+        "n_events": float(ev["n_events"]),
+    }
+
+
+def classify_shrinkage_regime(
+    corr: float,
+    dispersion_ratio: float,
+    mz_beta: float,
+    dv_overshoot_share: float = 0.0,
+) -> str:
+    """Distinguish Type I rational Bayes shrinkage from Type II excess shrinkage."""
+    return _ate_classify_shrinkage_regime(corr, dispersion_ratio, mz_beta, dv_overshoot_share)
+
+
+def var_es_from_quantiles(
+    q_mat: np.ndarray,
+    quantiles: Iterable[float],
+    alpha: float = 0.05,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Derive left-tail ``(VaR_alpha, ES_alpha)`` from an ordered quantile matrix."""
+    qm = np.asarray(q_mat, dtype=np.float64)
+    qs = [float(q) for q in quantiles]
+    if qm.ndim != 2 or qm.shape[1] != len(qs) or len(qs) < 2:
+        n = qm.shape[0] if qm.ndim >= 1 else 0
+        return np.zeros(n, dtype=np.float64), np.zeros(n, dtype=np.float64)
+    order = np.argsort(qs)
+    qs_sorted = [qs[i] for i in order]
+    q_ord = np.sort(qm[:, order], axis=1)
+    a = float(np.clip(alpha, 1e-4, 0.5))
+
+    if a < qs_sorted[0]:
+        q10_idx = min(range(len(qs_sorted)), key=lambda i: abs(qs_sorted[i] - 0.10))
+        q50_idx = min(range(len(qs_sorted)), key=lambda i: abs(qs_sorted[i] - 0.50))
+        low_hw = np.maximum(q_ord[:, q50_idx] - q_ord[:, q10_idx], 1e-5)
+        var_a = q_ord[:, q50_idx] - 1.2835 * low_hw
+        es_a = np.minimum(q_ord[:, q50_idx] - 1.6095 * low_hw, var_a)
+        return var_a, es_a
+
+    idx_hi = int(np.searchsorted(qs_sorted, a))
+    if idx_hi >= len(qs_sorted):
+        var_a = q_ord[:, -1].copy()
+    elif abs(qs_sorted[idx_hi] - a) <= 1e-12 or idx_hi == 0:
+        var_a = q_ord[:, idx_hi].copy()
+    else:
+        q_lo, q_hi = qs_sorted[idx_hi - 1], qs_sorted[idx_hi]
+        w = (a - q_lo) / max(q_hi - q_lo, 1e-12)
+        var_a = (1.0 - w) * q_ord[:, idx_hi - 1] + w * q_ord[:, idx_hi]
+
+    below_idx = [i for i, q in enumerate(qs_sorted) if q < a - 1e-12]
+    if not below_idx:
+        es_a = var_a.copy()
+    else:
+        g_q = np.array([qs_sorted[i] for i in below_idx] + [a], dtype=np.float64)
+        g_v = np.column_stack([q_ord[:, i] for i in below_idx] + [var_a])
+        span = max(float(g_q[-1] - g_q[0]), 1e-9)
+        dq = np.diff(g_q)
+        es_a = np.sum(0.5 * (g_v[:, :-1] + g_v[:, 1:]) * dq[None, :], axis=1) / span
+        es_a = np.minimum(es_a, var_a)
+    return var_a, es_a
+
+
+def fz0_loss(
+    y: np.ndarray,
+    var_alpha: np.ndarray,
+    es_alpha: np.ndarray,
+    alpha: float = 0.05,
+    min_es_abs: float = 1e-3,
+) -> Optional[float]:
+    """Patton-Ziegel-Chen (2019) strictly consistent joint ``(VaR, ES)`` FZ0 loss.
+
+    Enforces strict left-tail domain ``es_alpha < -min_es_abs`` to avoid near-zero
+    denominator explosions; returns ``None`` if fewer than 10 valid rows remain.
+    """
+    y_arr = np.asarray(y, dtype=np.float64).reshape(-1)
+    v_arr = np.asarray(var_alpha, dtype=np.float64).reshape(-1)
+    e_arr = np.asarray(es_alpha, dtype=np.float64).reshape(-1)
+    if not (len(y_arr) == len(v_arr) == len(e_arr)):
+        return None
+    valid = (
+        np.isfinite(y_arr)
+        & np.isfinite(v_arr)
+        & np.isfinite(e_arr)
+        & (e_arr < -abs(float(min_es_abs)))
+    )
+    if int(np.sum(valid)) < 10:
+        return None
+    return float(_ate_fz0_loss(y_arr[valid], v_arr[valid], e_arr[valid], alpha=alpha))

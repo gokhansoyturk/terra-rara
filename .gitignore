@@ -95,3 +95,6 @@ Thumbs.db
 lightning_logs/
 backend/lightning_logs/
 
+# Standalone research archive (lives at github.com/gokhansoyturk/anti-tiny-eval)
+/research/
+

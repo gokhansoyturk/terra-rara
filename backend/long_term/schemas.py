@@ -216,6 +216,12 @@ class LongTermValidationSummary(BaseModel):
     r2_zero: Optional[float] = None
     scenario_rh40: Optional[float] = None
     scenario_profit_factor: Optional[float] = None
+    dv_capture_share: Optional[float] = None
+    dv_tiny_illusion_share: Optional[float] = None
+    dv_overshoot_share: Optional[float] = None
+    auc_cap: Optional[float] = None
+    fz0_loss_05: Optional[float] = None
+    shrinkage_regime: Optional[str] = None
     quality_gate_passed: Optional[bool] = None
     quality_gate_score: Optional[float] = None
     quality_gate_reasons: list[str] = Field(default_factory=list)

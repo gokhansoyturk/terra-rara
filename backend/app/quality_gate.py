@@ -21,6 +21,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any, List, Optional, Tuple
 
+from app.eval_metrics import classify_shrinkage_regime
+
 
 @dataclass(frozen=True)
 class QualityGateReport:
@@ -396,16 +398,39 @@ def evaluate_quality_gate_v2(metrics: Mapping[str, Any]) -> QualityGateReport:
         n_blocking=len(reasons),
     )
 
+    weekly_sign_corr = _metric_float(metrics, "weekly_sign_correlation")
+    weekly_disp = _metric_float(metrics, "weekly_dispersion_ratio")
+    if weekly_disp is None:
+        weekly_disp = _metric_float(metrics, "weekly_magnitude_ratio")
+    weekly_mz_beta = _metric_float(metrics, "weekly_mz_beta")
+    weekly_dv_over = _metric_float(metrics, "weekly_dv_overshoot_share") or 0.0
+    weekly_shrinkage_regime: Optional[str] = None
+    if weekly_sign_corr is not None and weekly_disp is not None and weekly_mz_beta is not None:
+        weekly_shrinkage_regime = classify_shrinkage_regime(
+            weekly_sign_corr, weekly_disp, weekly_mz_beta, weekly_dv_over
+        )
+        if weekly_shrinkage_regime == "EXCESS_SHRINKAGE":
+            warnings.append(
+                f"WeeklyExcessShrinkage corr={weekly_sign_corr:.3f}, disp={weekly_disp:.3f}, "
+                f"MZBeta={weekly_mz_beta:.2f} - Type II pathological under-dispersion"
+            )
+
     diagnostics = {
         "weekly_crps_skill": proper_skill,
         "weekly_winkler_skill": _metric_float(metrics, "weekly_winkler_skill"),
         "weekly_cc_p": weekly_cc_p,
-        "weekly_mz_beta": _metric_float(metrics, "weekly_mz_beta"),
+        "weekly_mz_beta": weekly_mz_beta,
         "weekly_pt_p": _metric_float(metrics, "weekly_pt_p"),
         "weekly_cw_p": _metric_float(metrics, "weekly_cw_p"),
         "weekly_delta_cer_bps": _metric_float(metrics, "weekly_delta_cer_bps"),
         "weekly_dsr": _metric_float(metrics, "weekly_dsr"),
         "cscv_pbo": _metric_float(metrics, "cscv_pbo"),
+        "weekly_dv_capture_share": _metric_float(metrics, "weekly_dv_capture_share"),
+        "weekly_dv_tiny_illusion_share": _metric_float(metrics, "weekly_dv_tiny_illusion_share"),
+        "weekly_dv_overshoot_share": _metric_float(metrics, "weekly_dv_overshoot_share"),
+        "weekly_auc_cap": _metric_float(metrics, "weekly_auc_cap"),
+        "weekly_fz0_loss_05": _metric_float(metrics, "weekly_fz0_loss_05"),
+        "weekly_shrinkage_regime": weekly_shrinkage_regime,
     }
 
     return QualityGateReport(
@@ -652,6 +677,23 @@ def evaluate_long_term_quality_gate(
     scenario_profit_factor = _metric_float(validation, "scenario_profit_factor")
     brier_score = _metric_float(validation, "brier_score")
     brier_prior = _metric_float(validation, "brier_score_prior_baseline")
+    pearson_r = _metric_float(validation, "pearson_r")
+    disp_ratio = _metric_float(validation, "dispersion_ratio")
+    dv_cap_share = _metric_float(validation, "dv_capture_share")
+    dv_tiny_share = _metric_float(validation, "dv_tiny_illusion_share")
+    dv_over_share = _metric_float(validation, "dv_overshoot_share")
+    auc_cap = _metric_float(validation, "auc_cap")
+    fz0_loss_05 = _metric_float(validation, "fz0_loss_05")
+    raw_regime = validation.get("shrinkage_regime")
+    resolved_regime: Optional[str] = (
+        str(raw_regime) if isinstance(raw_regime, str) and raw_regime else None
+    )
+    if resolved_regime is None and pearson_r is not None and mz_beta is not None:
+        eff_disp = disp_ratio if disp_ratio is not None else mag_ratio
+        if eff_disp is not None:
+            resolved_regime = classify_shrinkage_regime(
+                pearson_r, eff_disp, mz_beta, dv_over_share or 0.0
+            )
 
     # Tier 1: Structural Invariants
     structural_ok = True
@@ -690,8 +732,34 @@ def evaluate_long_term_quality_gate(
         and real_hit_40 is not None
         and real_hit_40 < 0.12
     ):
+        is_proven_rational_bayes = (
+            resolved_regime == "RATIONAL_BAYES"
+            and mz_beta is not None
+            and pearson_r is not None
+            and (crps_skill is None or crps_skill >= 0.0)
+            and mae_ratio is not None
+            and mae_ratio <= 1.00
+        )
+        if is_proven_rational_bayes:
+            warnings.append(
+                f"LT[{horizon_key}] Theorem1RationalBayesShrinkage "
+                f"TinyFalseHit={tiny_false_hit_rate:.2f}, RealHit40={real_hit_40:.2f}, "
+                f"MZBeta={mz_beta:.2f}, r={pearson_r:.3f} - Bayes-optimal unconditional shrinkage"
+            )
+        else:
+            reasons.append(
+                f"LT[{horizon_key}] TinyBenchmaxxing TinyFalseHit={tiny_false_hit_rate:.2f} > 0.55 & RealHit40={real_hit_40:.2f} < 0.12"
+            )
+            prob_ok = False
+    if (
+        resolved_regime == "EXCESS_SHRINKAGE"
+        and mz_beta is not None
+        and mz_beta > 3.5
+        and dv_tiny_share is not None
+        and dv_tiny_share > 0.92
+    ):
         reasons.append(
-            f"LT[{horizon_key}] TinyBenchmaxxing TinyFalseHit={tiny_false_hit_rate:.2f} > 0.55 & RealHit40={real_hit_40:.2f} < 0.12"
+            f"LT[{horizon_key}] TinyBenchmaxxing ExcessShrinkage MZBeta={mz_beta:.2f} > 3.5 & DVTinyShare={dv_tiny_share:.2f} > 0.92"
         )
         prob_ok = False
     if crps_skill is not None and crps_skill < -0.04:
@@ -787,6 +855,12 @@ def evaluate_long_term_quality_gate(
             "r2_zero": r2_zero,
             "scenario_rh40": scenario_rh40,
             "scenario_profit_factor": scenario_profit_factor,
+            "dv_capture_share": dv_cap_share,
+            "dv_tiny_illusion_share": dv_tiny_share,
+            "dv_overshoot_share": dv_over_share,
+            "auc_cap": auc_cap,
+            "fz0_loss_05": fz0_loss_05,
+            "shrinkage_regime": resolved_regime,
         },
         quality_score=q_score,
     )

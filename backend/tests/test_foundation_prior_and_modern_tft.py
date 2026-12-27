@@ -576,3 +576,74 @@ def test_predictor_real_multi_seed_ensemble_does_not_leak_predict_callback(tmp_p
     assert np.isfinite(res["weekly_return"])
     assert res["model_info"]["ensemble_size"] == 2
     assert res["model_info"]["foundation_prior_applied"] is True
+
+
+def test_predict_chronos2_cross_window_perturbation_mutant_guard():
+    """Verify cross_learning=False isolates window[0] under W_1 and W_{-1} 10x perturbations."""
+    from anti_tiny_eval import cross_window_perturbation_test
+
+    class _Chronos3KwargsMock:
+        def __init__(self, *, respect_flag: bool = True) -> None:
+            self.respect_flag = respect_flag
+
+        def predict_quantiles(self, *, inputs, prediction_length, quantile_levels, **predict_kwargs):
+            cross_learning = predict_kwargs.get("cross_learning", True)
+            if not self.respect_flag:
+                cross_learning = True
+            batch_mean = float(np.mean([float(s[-1].item()) for s in inputs]))
+            out_list = []
+            for series in inputs:
+                base = float(series[-1].item())
+                anchor = 0.7 * base + 0.3 * batch_mean if cross_learning else base
+                offsets = np.linspace(0.97, 1.03, len(quantile_levels))
+                out_list.append(
+                    torch.tensor(np.tile(anchor * offsets, (prediction_length, 1)), dtype=torch.float32).unsqueeze(0)
+                )
+            return out_list, None
+
+    # Build 3 distinct 36-bar price windows so predict_chronos2_weekly_log_quantiles
+    # executes one batched predict_quantiles call per window; concatenating disjoint
+    # windows ensures perturbing W_1 or W_{-1} leaves W_0 history untouched.
+    windows = [
+        4.5 + 0.01 * np.arange(36, dtype=np.float64),
+        4.8 + 0.015 * np.arange(36, dtype=np.float64),
+        5.2 + 0.008 * np.arange(36, dtype=np.float64),
+    ]
+
+    def _run_batch(win_list: list[np.ndarray], *, respect_flag: bool) -> np.ndarray:
+        mock = _Chronos3KwargsMock(respect_flag=respect_flag)
+        # Concatenate windows end-to-end and evaluate at the last bar of each 36-bar slice
+        stitched = np.concatenate(win_list)
+        end_indices = [35, 71, 107]
+        q_out = predict_chronos2_weekly_log_quantiles(
+            stitched,
+            end_indices,
+            horizon=5,
+            context_len=30,
+            pipeline=mock,
+            allow_runtime=True,
+        )
+        assert q_out is not None
+        return q_out
+
+    safe_audit = cross_window_perturbation_test(
+        lambda wl: _run_batch(wl, respect_flag=True),
+        windows,
+        perturb_indices=(1, -1),
+        target_index=0,
+        scale_mult=10.0,
+        atol=1e-5,
+    )
+    assert safe_audit["passed"] is True
+    assert safe_audit["max_abs_diff"] == 0.0
+
+    leak_audit = cross_window_perturbation_test(
+        lambda wl: _run_batch(wl, respect_flag=False),
+        windows,
+        perturb_indices=(1, -1),
+        target_index=0,
+        scale_mult=10.0,
+        atol=1e-5,
+    )
+    assert leak_audit["passed"] is False
+    assert leak_audit["max_abs_diff"] > 0.0

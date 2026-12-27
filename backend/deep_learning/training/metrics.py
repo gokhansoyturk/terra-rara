@@ -1543,8 +1543,11 @@ def compute_weekly_metrics(
         clark_west_hac_test,
         crps_from_quantiles,
         crps_skill,
+        dv_decomposition_metrics,
+        fz0_loss,
         mincer_zarnowitz_diagnostics,
         pesaran_timmermann_test,
+        var_es_from_quantiles,
         vol_sized_portfolio_returns,
         winkler_skill,
     )
@@ -1595,6 +1598,24 @@ def compute_weekly_metrics(
         weekly_metrics["weekly_delta_cer_bps"] = certainty_equivalent_return_bps(
             port_r, annualisation=effective_annualisation, nlags=nlags_h
         )
+        dv_sigma = scale_arr
+        if realized_vol is not None:
+            rv_arr = np.asarray(realized_vol, dtype=np.float64).reshape(-1)
+            if len(rv_arr) == len(weekly_actual):
+                dv_sigma = np.maximum(rv_arr * float(np.sqrt(max(horizon, 1))), 1e-4)
+        dv = dv_decomposition_metrics(weekly_actual, weekly_pred, sigma=dv_sigma, tau=1.0)
+        weekly_metrics["weekly_dv_capture_share"] = float(dv["dv_capture_share"])
+        weekly_metrics["weekly_dv_tiny_illusion_share"] = float(dv["dv_tiny_illusion_share"])
+        weekly_metrics["weekly_dv_overshoot_share"] = float(dv["dv_overshoot_share"])
+        weekly_metrics["weekly_auc_cap"] = float(dv["auc_cap"])
+        weekly_metrics["weekly_cmdv"] = float(dv["cmdv"])
+        weekly_metrics["weekly_dispersion_ratio"] = float(
+            np.std(weekly_pred) / max(weekly_std, 1e-9)
+        )
+        v05, e05 = var_es_from_quantiles(weekly_quantiles, qs_tuple, alpha=0.05)
+        fz0 = fz0_loss(weekly_actual, v05, e05, alpha=0.05)
+        if fz0 is not None:
+            weekly_metrics["weekly_fz0_loss_05"] = float(fz0)
     else:
         weekly_metrics["weekly_crps"] = 0.0
         weekly_metrics["weekly_crps_skill"] = 0.0
@@ -1609,6 +1630,12 @@ def compute_weekly_metrics(
         weekly_metrics["weekly_cw_stat"] = 0.0
         weekly_metrics["weekly_cw_p"] = 1.0
         weekly_metrics["weekly_delta_cer_bps"] = 0.0
+        weekly_metrics["weekly_dv_capture_share"] = 0.0
+        weekly_metrics["weekly_dv_tiny_illusion_share"] = 0.0
+        weekly_metrics["weekly_dv_overshoot_share"] = 0.0
+        weekly_metrics["weekly_auc_cap"] = 0.0
+        weekly_metrics["weekly_cmdv"] = 0.0
+        weekly_metrics["weekly_dispersion_ratio"] = 0.0
 
     weekly_metrics["weekly_sample_count"] = int(len(weekly_actual))
     return weekly_metrics

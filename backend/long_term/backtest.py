@@ -15,14 +15,18 @@ from app.eval_metrics import (
     certainty_equivalent_return_bps,
     christoffersen_cc_test,
     clark_west_hac_test,
+    classify_shrinkage_regime,
     crps_skill,
     deflated_sharpe_ratio,
+    dv_decomposition_metrics,
+    fz0_loss,
     high_conviction_directional_accuracy,
     lins_concordance_correlation,
     magnitude_aware_hit_metrics,
     mincer_zarnowitz_diagnostics,
     pesaran_timmermann_test,
     scenario_active_metrics,
+    var_es_from_quantiles,
     vol_sized_portfolio_returns,
     winkler_skill,
 )
@@ -511,6 +515,15 @@ def run_horizon_walk_forward(
         min_consensus=cons_thr,
     )
 
+    dv_metrics = dv_decomposition_metrics(y, p, sigma=sigma_h_arr, tau=1.0)
+    disp_ratio = _safe_ratio(float(np.std(p)), float(np.std(y)))
+    shrink_regime = classify_shrinkage_regime(
+        pearson_r, disp_ratio, mz_b, dv_metrics["dv_overshoot_share"]
+    )
+    v05, e05 = var_es_from_quantiles(q_arr, QUANTILE_LEVELS, alpha=0.05)
+    fz0_val = fz0_loss(y, v05, e05, alpha=0.05)
+    fz0_rounded = round(fz0_val, 4) if fz0_val is not None else None
+
     q_cross_rate = round(quantile_crossing_rate(q_arr), 6)
     pi80_cov = round(_coverage(y, q_arr[:, 0], q_arr[:, 4]), 4)
     mae_zero = round(_safe_ratio(mae, float(np.mean(np.abs(y)))), 4)
@@ -530,6 +543,8 @@ def run_horizon_walk_forward(
             "sharpe_ratio": sharpe_unadjusted,
             "sized_sharpe_ratio": round(sized_sharpe, 4),
             "magnitude_ratio": round(mag_ratio, 4),
+            "pearson_r": round(pearson_r, 4),
+            "dispersion_ratio": round(disp_ratio, 4),
             "quantile_crossing_rate": q_cross_rate,
             "crps_skill": round(crps_sk, 4),
             "winkler_skill": round(wink_sk, 4),
@@ -547,6 +562,12 @@ def run_horizon_walk_forward(
             "r2_zero": mag_metrics["r2_zero"],
             "scenario_rh40": scen_metrics["scenario_mid_rh40"],
             "scenario_profit_factor": scen_metrics["scenario_profit_factor"],
+            "dv_capture_share": round(dv_metrics["dv_capture_share"], 4),
+            "dv_tiny_illusion_share": round(dv_metrics["dv_tiny_illusion_share"], 4),
+            "dv_overshoot_share": round(dv_metrics["dv_overshoot_share"], 4),
+            "auc_cap": round(dv_metrics["auc_cap"], 4),
+            "fz0_loss_05": fz0_rounded,
+            "shrinkage_regime": shrink_regime,
         },
         spec.key,
     )
@@ -598,6 +619,12 @@ def run_horizon_walk_forward(
         r2_zero=mag_metrics["r2_zero"],
         scenario_rh40=scen_metrics["scenario_mid_rh40"],
         scenario_profit_factor=scen_metrics["scenario_profit_factor"],
+        dv_capture_share=round(dv_metrics["dv_capture_share"], 4),
+        dv_tiny_illusion_share=round(dv_metrics["dv_tiny_illusion_share"], 4),
+        dv_overshoot_share=round(dv_metrics["dv_overshoot_share"], 4),
+        auc_cap=round(dv_metrics["auc_cap"], 4),
+        fz0_loss_05=fz0_rounded,
+        shrinkage_regime=shrink_regime,
         quality_gate_passed=gate_report.passed,
         quality_gate_score=gate_report.quality_score,
         quality_gate_reasons=gate_report.blocking_reasons,
