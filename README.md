@@ -181,8 +181,8 @@ cd ../frontend && npm test && npm run lint && npm run build && npm run check:bud
 
 Empirical postmortems and research audits live in [docs/reports/](docs/reports/) and [docs/research-backlog.md](docs/research-backlog.md).
 
-## Contributing & License
+## Contributing, Security & License
 
-Fork the repo, create a feature branch, run the offline backend & frontend verification checks above, and open a Pull Request via GitHub Issues/PRs.
+Contributions are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md) for local setup, verification commands, and zero-leakage modeling standards. Please review our [Code of Conduct](CODE_OF_CONDUCT.md), [Security Policy](SECURITY.md), and [Accessibility Statement](ACCESSIBILITY.md).
 
 Released under the **MIT License** — see [LICENSE](LICENSE).

@@ -1,0 +1,40 @@
+name: Feature or Research Proposal
+description: Suggest a new capability, data source, UI improvement, or modeling/evaluation enhancement.
+title: "[Proposal]: "
+labels: ["enhancement"]
+body:
+  - type: dropdown
+    id: area
+    attributes:
+      label: Target Area
+      options:
+        - Forecasting / Modeling / Features
+        - Evaluation / anti-tiny-eval / Quality Gate
+        - Backend API / Worker / Data Pipeline
+        - Frontend UI / UX
+        - Operations / CI/CD / Documentation
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or Motivation
+      description: What gap, limitation, or opportunity does this address?
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+      description: Describe the approach, API/UI design, or modeling hypothesis.
+    validations:
+      required: true
+
+  - type: textarea
+    id: validation
+    attributes:
+      label: Verification & Causality Notes (Optional)
+      description: For modeling/feature proposals, note how strict temporal causality (zero-leakage) and multi-regime evaluation will be verified.
+      placeholder: e.g., expanding-origin replay with anti-tiny-eval, unit tests, bundle budget impact...
