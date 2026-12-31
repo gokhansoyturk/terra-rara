@@ -13,7 +13,7 @@
       "destination": "/index.html"
     },
     {
-      "source": "/((?!assets/|audio/|brand/|fonts/|api/|favicon\\.svg|robots\\.txt|sitemap\\.xml).*)",
+      "source": "/((?!assets/|audio/|brand/|fonts/|api/|favicon\\.svg|robots\\.txt|sitemap\\.xml|manifest\\.webmanifest).*)",
       "destination": "/workspace.html"
     }
   ],
@@ -34,8 +34,20 @@
           "value": "DENY"
         },
         {
-          "key": "X-XSS-Protection",
-          "value": "1; mode=block"
+          "key": "Referrer-Policy",
+          "value": "strict-origin-when-cross-origin"
+        },
+        {
+          "key": "Permissions-Policy",
+          "value": "camera=(), microphone=(), geolocation=()"
+        },
+        {
+          "key": "Strict-Transport-Security",
+          "value": "max-age=31536000; includeSubDomains"
+        },
+        {
+          "key": "Content-Security-Policy",
+          "value": "default-src 'self'; script-src 'self' 'unsafe-inline' https://va.vercel-scripts.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self' https://ifieryarrows-copper-mind.hf.space wss://ifieryarrows-copper-mind.hf.space https://vitals.vercel-insights.com https://va.vercel-scripts.com; font-src 'self' data:; media-src 'self' blob:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
         }
       ]
     },
@@ -54,6 +66,24 @@
         {
           "key": "Cache-Control",
           "value": "public, max-age=31536000, immutable"
+        }
+      ]
+    },
+    {
+      "source": "/audio/(.*)",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "public, max-age=31536000, immutable"
+        }
+      ]
+    },
+    {
+      "source": "/brand/(.*)",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "public, max-age=86400, stale-while-revalidate=604800"
         }
       ]
     }

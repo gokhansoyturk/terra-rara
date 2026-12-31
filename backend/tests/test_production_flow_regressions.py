@@ -452,7 +452,7 @@ def test_news_api_uses_current_horizon_publisher_filter_and_stable_as_of(monkeyp
     main._news_list_cache.clear()
     main._news_stats_cache.clear()
 
-    feed = asyncio.run(main.get_news_feed(
+    feed = main.get_news_feed(
         limit=20,
         offset=0,
         since_hours=48,
@@ -463,13 +463,13 @@ def test_news_api_uses_current_horizon_publisher_filter_and_stable_as_of(monkeyp
         publisher="Reuters",
         search=None,
         as_of=stable_as_of,
-    ))
+    )
     assert feed["total"] == 1
     assert feed["as_of"] == stable_as_of.isoformat()
     assert feed["items"][0]["sentiment"]["label"] == "BULLISH"
     assert feed["items"][0]["sentiment"]["model_name"] == "actual-model"
 
-    stats = asyncio.run(main.get_news_stats(
+    stats = main.get_news_stats(
         since_hours=48,
         label="all",
         event_type="all",
@@ -477,7 +477,7 @@ def test_news_api_uses_current_horizon_publisher_filter_and_stable_as_of(monkeyp
         channel="all",
         publisher="Reuters",
         search=None,
-    ))
+    )
     assert stats["total_articles"] == 1
     assert stats["label_distribution"]["BULLISH"] == 1
     assert stats["top_publishers"][0]["publisher"] == "Reuters"
@@ -492,16 +492,16 @@ def test_news_feed_omitted_as_of_shares_cache_hit(monkeypatch):
     monkeypatch.setattr(main, "get_settings", lambda: SimpleNamespace(sentiment_horizon_days=5))
     main._news_list_cache.clear()
 
-    feed1 = asyncio.run(main.get_news_feed(
+    feed1 = main.get_news_feed(
         limit=20, offset=0, since_hours=48, label="all", event_type="all",
         min_relevance=0.0, channel="all", publisher=None, search=None, as_of=None,
-    ))
+    )
     assert len(main._news_list_cache) == 1
 
-    feed2 = asyncio.run(main.get_news_feed(
+    feed2 = main.get_news_feed(
         limit=20, offset=0, since_hours=48, label="all", event_type="all",
         min_relevance=0.0, channel="all", publisher=None, search=None, as_of=None,
-    ))
+    )
     assert len(main._news_list_cache) == 1
     assert feed1["as_of"] == feed2["as_of"]
     engine.dispose()

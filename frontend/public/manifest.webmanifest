@@ -1,0 +1,21 @@
+{
+  "name": "CopperMind Terra Rara",
+  "short_name": "Terra Rara",
+  "description": "Multi-horizon COMEX copper futures forecasting and market intelligence workspace.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#060a11",
+  "theme_color": "#060a11",
+  "icons": [
+    {
+      "src": "/brand/terra-rara-app-icon.png",
+      "sizes": "180x180",
+      "type": "image/png"
+    },
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}

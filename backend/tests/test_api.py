@@ -59,6 +59,7 @@ class TestHealthEndpoint:
         mock_session = MagicMock()
         mock_scalar = MagicMock(side_effect=[42, 108])
         mock_session.query.return_value.scalar = mock_scalar
+        mock_session.query.return_value.filter.return_value.scalar = mock_scalar
 
         # First call queries DB
         n1, p1 = main._get_health_counts(mock_session)
@@ -720,38 +721,32 @@ class TestNewsStatsFilters:
         monkeypatch.setattr(main_module, "SessionLocal", lambda: FakeSession(rows))
         main_module._news_stats_cache.clear()
 
-        relaxed = asyncio.run(
-            main_module.get_news_stats(
-                since_hours=168,
-                label="all",
-                event_type="all",
-                min_relevance=0.2,
-                channel="all",
-                publisher=None,
-                search=None,
-            )
+        relaxed = main_module.get_news_stats(
+            since_hours=168,
+            label="all",
+            event_type="all",
+            min_relevance=0.2,
+            channel="all",
+            publisher=None,
+            search=None,
         )
-        strict = asyncio.run(
-            main_module.get_news_stats(
-                since_hours=168,
-                label="all",
-                event_type="all",
-                min_relevance=0.6,
-                channel="all",
-                publisher=None,
-                search=None,
-            )
+        strict = main_module.get_news_stats(
+            since_hours=168,
+            label="all",
+            event_type="all",
+            min_relevance=0.6,
+            channel="all",
+            publisher=None,
+            search=None,
         )
-        focused = asyncio.run(
-            main_module.get_news_stats(
-                since_hours=168,
-                label="all",
-                event_type="all",
-                min_relevance=0.2,
-                channel="google_news",
-                publisher=None,
-                search="mining",
-            )
+        focused = main_module.get_news_stats(
+            since_hours=168,
+            label="all",
+            event_type="all",
+            min_relevance=0.2,
+            channel="google_news",
+            publisher=None,
+            search="mining",
         )
 
         assert relaxed["total_articles"] == 3
@@ -875,7 +870,7 @@ class TestSentimentSummary:
         fake_session = FakeSession()
         monkeypatch.setattr(main_module, "SessionLocal", lambda: fake_session)
 
-        result = asyncio.run(main_module.get_sentiment_summary(days=7, recent_limit=1))
+        result = main_module.get_sentiment_summary(days=7, recent_limit=1)
 
         assert result["index"] == -0.2
         assert len(result["recent_articles"]) == 1
@@ -996,7 +991,7 @@ class TestPhase2APIEndpointContracts:
                 return FakeQuery()
 
         monkeypatch.setattr(main_module, "SessionLocal", lambda: FakeSession())
-        summary = asyncio.run(main_module.get_tft_summary("HG=F"))
+        summary = main_module.get_tft_summary("HG=F")
         gm = summary["quality_gate"]["metrics"]
         assert gm["weekly_sharpe_ratio_hac"] == pytest.approx(0.31)
         assert gm["weekly_mae_vs_naive_zero"] == pytest.approx(0.96)

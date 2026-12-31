@@ -173,47 +173,17 @@ def write_lock_visibility(
     run_id: str,
     holder_id: Optional[str] = None
 ) -> None:
+    """No-op retained for backward compatibility; advisory locks are the sole authority.
+
+    The legacy ``pipeline_locks`` visibility table was never provisioned in ORM models
+    or SQL migrations, so executing raw INSERTs caused avoidable rollback noise on
+    every pipeline run.
     """
-    Write lock info to pipeline_locks table for visibility.
-    
-    This is BEST-EFFORT only - not the authority.
-    If this fails, pipeline continues.
-    """
-    try:
-        # Upsert lock info
-        session.execute(
-            text("""
-                INSERT INTO pipeline_locks (lock_key, holder_id, run_id, acquired_at)
-                VALUES (:lock_key, :holder_id, :run_id, :acquired_at)
-                ON CONFLICT (lock_key) DO UPDATE SET
-                    holder_id = EXCLUDED.holder_id,
-                    run_id = EXCLUDED.run_id,
-                    acquired_at = EXCLUDED.acquired_at
-            """),
-            {
-                "lock_key": lock_key,
-                "holder_id": holder_id,
-                "run_id": run_id,
-                "acquired_at": datetime.now(timezone.utc),
-            }
-        )
-        session.commit()
-    except Exception as e:
-        logger.debug(f"Failed to write lock visibility (best-effort): {e}")
-        session.rollback()
+    _ = (session, lock_key, run_id, holder_id)
+    return None
 
 
 def clear_lock_visibility(session: Session, lock_key: str) -> None:
-    """
-    Clear lock info from pipeline_locks table.
-    Best-effort only.
-    """
-    try:
-        session.execute(
-            text("DELETE FROM pipeline_locks WHERE lock_key = :lock_key"),
-            {"lock_key": lock_key}
-        )
-        session.commit()
-    except Exception as e:
-        logger.debug(f"Failed to clear lock visibility (best-effort): {e}")
-        session.rollback()
+    """No-op retained for backward compatibility; advisory locks are the sole authority."""
+    _ = (session, lock_key)
+    return None

@@ -100,8 +100,7 @@ async def lifespan(app: FastAPI):
     # Close Redis pool if initialized
     try:
         from adapters.queue.redis import close_redis_pool
-        import asyncio
-        asyncio.create_task(close_redis_pool())
+        await close_redis_pool()
     except ImportError:
         pass
 
@@ -169,7 +168,7 @@ def _load_cached_xgb_importance(session, symbol: str) -> list[dict]:
     summary="Get current analysis report (snapshot-only)",
     description="Returns the latest cached analysis snapshot. No live computation - all heavy work is done by the worker."
 )
-async def get_analysis(
+def get_analysis(
     symbol: str = Query(default=TARGET_SYMBOL, description="Trading symbol")
 ):
     """
@@ -306,7 +305,7 @@ async def get_analysis(
     summary="Get historical price and sentiment data",
     description="Returns historical data for charting, including prices and sentiment."
 )
-async def get_history(
+def get_history(
     symbol: str = Query(default=TARGET_SYMBOL, description="Trading symbol"),
     days: int = Query(default=180, ge=7, le=730, description="Number of days of history")
 ):
@@ -421,7 +420,13 @@ def _get_health_counts(session: Session) -> tuple[Optional[int], Optional[int]]:
         return _HEALTH_COUNTS_CACHE["news_count"], _HEALTH_COUNTS_CACHE["price_count"]
 
     try:
-        news_count = session.query(func.count(NewsArticle.id)).scalar()
+        news_count = (
+            session.query(func.count(NewsProcessed.id))
+            .filter(NewsProcessed.duplicate_of_id.is_(None))
+            .scalar()
+        )
+        if not news_count:
+            news_count = session.query(func.count(NewsArticle.id)).scalar()
         price_count = session.query(func.count(PriceBar.id)).scalar()
         _HEALTH_COUNTS_CACHE["ts"] = now
         _HEALTH_COUNTS_CACHE["news_count"] = news_count
@@ -828,7 +833,7 @@ def _render_heatmap_http_response(
     summary="Get CopperMind universe heatmap (15-min cache)",
     description="Returns a backward-compatible theme tree or a dynamic market hierarchy.",
 )
-async def get_market_heatmap(
+def get_market_heatmap(
     background_tasks: BackgroundTasks,
     request: Request,
     view: str = Query(default="themes", pattern="^(themes|market)$"),
@@ -922,7 +927,7 @@ async def get_market_heatmap(
 
 
 @app.get("/api/market-heatmap/context", summary="Get cached news context for a heatmap category")
-async def get_market_heatmap_context(
+def get_market_heatmap_context(
     response: Response,
     category_id: str = Query(min_length=4, max_length=64),
     view: str = Query(default="market", pattern="^(themes|market)$"),
@@ -996,8 +1001,12 @@ async def get_market_heatmap_context(
 
 
 # =============================================================================
-# Live Price Endpoint (Twelve Data - Real-time)
+# Live Price Endpoint (yfinance canonical HG=F with short TTL cache)
 # =============================================================================
+
+_LIVE_PRICE_CACHE: dict[str, tuple[float, Optional[float]]] = {}
+_LIVE_PRICE_CACHE_TTL_S = 5.0
+
 
 @app.get(
     "/api/live-price",
@@ -1016,6 +1025,16 @@ async def get_live_price(
     The helper enforces exact-instrument lookup: HG=F uses yfinance first and
     falls back to the latest DB close. Spot XCU/USD is no longer used by the UI.
     """
+    now_mono = time.monotonic()
+    cached_entry = _LIVE_PRICE_CACHE.get(symbol)
+    if cached_entry is not None and (now_mono - cached_entry[0]) < _LIVE_PRICE_CACHE_TTL_S:
+        cached_price = cached_entry[1]
+        return {
+            "symbol": symbol,
+            "price": round(float(cached_price), 4) if cached_price is not None else None,
+            "error": None if cached_price is not None else "No price data",
+        }
+
     def _load_price() -> Optional[float]:
         # yfinance is blocking; keep it off the event loop.
         from app.inference import get_current_price
@@ -1025,6 +1044,9 @@ async def get_live_price(
 
     try:
         price = await run_in_threadpool(_load_price)
+        if len(_LIVE_PRICE_CACHE) > 64:
+            _LIVE_PRICE_CACHE.clear()
+        _LIVE_PRICE_CACHE[symbol] = (now_mono, price)
         return {
             "symbol": symbol,
             "price": round(float(price), 4) if price is not None else None,
@@ -1221,7 +1243,7 @@ async def websocket_live_price(
     summary="AI-generated market commentary",
     description="Returns the AI-generated analysis stored after pipeline completion."
 )
-async def get_commentary(
+def get_commentary(
     symbol: str = Query(default=TARGET_SYMBOL, description="Symbol to get commentary for")
 ):
     """
@@ -1435,7 +1457,7 @@ def _tft_snapshot_invalid_reasons(
         404: {"description": "TFT snapshot not available"},
     },
 )
-async def get_tft_analysis(
+def get_tft_analysis(
     symbol: str = TARGET_SYMBOL,
     source: str = "snapshot",
 ):
@@ -1618,14 +1640,14 @@ def get_tft_explain(symbol: str = TARGET_SYMBOL):
 
 
 @app.get("/", include_in_schema=False)
-async def root_redirect():
+def root_redirect():
     """Redirect root to API docs."""
     from fastapi.responses import RedirectResponse
     return RedirectResponse(url="/api/docs")
 
 
 @app.get("/api", include_in_schema=False)
-async def api_root():
+def api_root():
     """API root information."""
     return {
         "name": "CopperMind API",
@@ -1641,6 +1663,7 @@ async def api_root():
 
 
 _PIPELINE_AUTH_FAILURES: dict[str, list[datetime]] = defaultdict(list)
+_PIPELINE_AUTH_MAX_KEYS = 1024
 
 
 def _pipeline_auth_key(request: Request) -> str:
@@ -1652,6 +1675,15 @@ def _pipeline_auth_key(request: Request) -> str:
 def _record_pipeline_auth_failure(key: str) -> None:
     now = datetime.now(timezone.utc)
     cutoff = now - timedelta(minutes=10)
+    if len(_PIPELINE_AUTH_FAILURES) >= _PIPELINE_AUTH_MAX_KEYS:
+        stale_keys = [
+            k for k, ts_list in _PIPELINE_AUTH_FAILURES.items()
+            if not ts_list or ts_list[-1] < cutoff
+        ]
+        for k in stale_keys:
+            _PIPELINE_AUTH_FAILURES.pop(k, None)
+        if len(_PIPELINE_AUTH_FAILURES) >= _PIPELINE_AUTH_MAX_KEYS:
+            _PIPELINE_AUTH_FAILURES.pop(next(iter(_PIPELINE_AUTH_FAILURES)), None)
     recent = [ts for ts in _PIPELINE_AUTH_FAILURES[key] if ts >= cutoff]
     recent.append(now)
     _PIPELINE_AUTH_FAILURES[key] = recent
@@ -1847,7 +1879,7 @@ async def trigger_pipeline(
     "/api/pipeline/runs/{run_id}",
     summary="Get terminal-aware pipeline run status (requires authentication)",
 )
-async def get_pipeline_run_status(
+def get_pipeline_run_status(
     run_id: str,
     _auth: None = Depends(verify_pipeline_secret),
 ):
@@ -1945,7 +1977,7 @@ async def get_pipeline_run_status(
         "TFT-ASRO primary 5D weekly snapshot into a directional consensus."
     ),
 )
-async def get_consensus(
+def get_consensus(
     symbol: str = Query(default=TARGET_SYMBOL, description="Trading symbol")
 ):
     import math
@@ -1955,9 +1987,10 @@ async def get_consensus(
     tft_return = 0.0
     tft_degraded = False
     degraded_reasons: list[str] = []
+    xgb_return = 0.0
 
-    try:
-        with SessionLocal() as session:
+    with SessionLocal() as session:
+        try:
             latest = (
                 session.query(TFTPredictionSnapshot)
                 .filter(TFTPredictionSnapshot.symbol == symbol)
@@ -2005,16 +2038,14 @@ async def get_consensus(
                         degraded_reasons = ["missing_primary_5d_return"]
                     else:
                         tft_return = parsed_tft
-    except Exception as e:
-        logger.error(f"Failed to load TFT snapshot for consensus: {e}")
-        tft_degraded = True
-        degraded_reasons = ["tft_snapshot_lookup_error"]
-        tft_return = 0.0
+        except Exception as e:
+            logger.error(f"Failed to load TFT snapshot for consensus: {e}")
+            tft_degraded = True
+            degraded_reasons = ["tft_snapshot_lookup_error"]
+            tft_return = 0.0
 
-    # 2. Get XGBoost analysis (latest 1D diagnostic snapshot)
-    xgb_return = 0.0
-    try:
-        with SessionLocal() as session:
+        # 2. Get XGBoost analysis (latest 1D diagnostic snapshot)
+        try:
             snapshot = session.query(AnalysisSnapshot).filter(
                 AnalysisSnapshot.symbol == symbol
             ).order_by(AnalysisSnapshot.generated_at.desc()).first()
@@ -2024,8 +2055,8 @@ async def get_consensus(
                     parsed_xgb = float(raw_xgb)
                     if math.isfinite(parsed_xgb):
                         xgb_return = parsed_xgb
-    except Exception as e:
-        logger.error(f"Failed to get XGBoost analysis for consensus: {e}")
+        except Exception as e:
+            logger.error(f"Failed to get XGBoost analysis for consensus: {e}")
 
     # 3. Calculate consensus using 1D XGBoost diagnostic vs primary 5D TFT (no magic bias offset)
     result = ensemble_directional_vote(xgb_return, tft_return, xgb_bias_correction=0.0)
@@ -2042,7 +2073,7 @@ async def get_consensus(
     summary="Get TFT model training summary",
     description="Returns training metrics, quality gate results, and feature importance."
 )
-async def get_tft_summary(
+def get_tft_summary(
     symbol: str = Query(default=TARGET_SYMBOL, description="Target symbol")
 ):
     from app.models import TFTModelMetadata
@@ -2314,7 +2345,7 @@ def _normalize_backtest_summary(summary: Optional[dict]) -> dict:
         "a 404 error or mixing 1D XGBoost challenger reports."
     ),
 )
-async def get_latest_backtest(symbol: str = Query(default=TARGET_SYMBOL, description="Target symbol")):
+def get_latest_backtest(symbol: str = Query(default=TARGET_SYMBOL, description="Target symbol")):
     import pathlib
     import json as _json
 
@@ -2410,7 +2441,7 @@ async def get_latest_backtest(symbol: str = Query(default=TARGET_SYMBOL, descrip
         "gracefully when individual sources are missing."
     ),
 )
-async def get_sentiment_summary(
+def get_sentiment_summary(
     days: int = Query(default=7, ge=1, le=30, description="Trend window in days"),
     recent_limit: int = Query(default=6, ge=1, le=20, description="Recent headlines to include"),
 ):
@@ -2614,7 +2645,7 @@ async def get_sentiment_summary(
         "and highlights corroborated exogenous supply/policy/inventory shocks."
     ),
 )
-async def get_news_catalysts(
+def get_news_catalysts(
     window_hours: int = Query(default=72, ge=12, le=168, description="Lookback window in hours"),
 ):
     from app.catalyst_radar import build_catalyst_radar
@@ -2815,7 +2846,7 @@ def _extract_reasoning_text(reasoning_json: Optional[str]) -> Optional[str]:
     response_model=NewsListResponse,
     summary="Paginated news feed with sentiment annotations",
 )
-async def get_news_feed(
+def get_news_feed(
     limit: int = Query(default=20, ge=1, le=50),
     offset: int = Query(default=0, ge=0),
     since_hours: int = Query(default=48, ge=1, le=168),
@@ -2936,7 +2967,7 @@ async def get_news_feed(
     response_model=NewsStatsResponse,
     summary="Aggregate stats for the news sidebar header",
 )
-async def get_news_stats(
+def get_news_stats(
     since_hours: int = Query(default=24, ge=1, le=168),
     label: str = Query(default="all"),
     event_type: str = Query(default="all"),
@@ -2969,7 +3000,34 @@ async def get_news_stats(
         if cached and (now_ts - cached[0]) < _NEWS_STATS_TTL_S:
             return cached[1]
 
-        q = _news_projection_query(session).filter(NewsRaw.published_at >= cutoff)
+        from sqlalchemy import case as _case
+
+        horizon_days = max(1, int(get_settings().sentiment_horizon_days))
+
+        # Narrow column projection: avoid loading full cleaned_text / translations_json
+        # blobs and fetch raw_payload JSONB only when publisher is missing.
+        q = (
+            session.query(
+                NewsRaw.source,
+                NewsRaw.publisher,
+                _case((NewsRaw.publisher.is_(None), NewsRaw.raw_payload), else_=None),
+                NewsSentimentV2.label,
+                NewsSentimentV2.event_type,
+                NewsSentimentV2.final_score,
+                NewsSentimentV2.confidence_calibrated,
+                NewsSentimentV2.relevance_score,
+            )
+            .join(NewsProcessed, NewsProcessed.raw_id == NewsRaw.id)
+            .outerjoin(
+                NewsSentimentV2,
+                (NewsSentimentV2.news_processed_id == NewsProcessed.id)
+                & (NewsSentimentV2.horizon_days == horizon_days),
+            )
+            .filter(
+                NewsProcessed.duplicate_of_id.is_(None),
+                NewsRaw.published_at >= cutoff,
+            )
+        )
 
         if channel.lower() != "all":
             q = q.filter(NewsRaw.source == channel)
@@ -2990,8 +3048,6 @@ async def get_news_stats(
         if publisher and publisher.strip():
             q = q.filter(NewsRaw.publisher.ilike(f"%{publisher.strip()}%"))
 
-        q = q.order_by(_desc(NewsRaw.published_at))
-
         rows = q.all()
 
         label_dist: dict[str, int] = {"BULLISH": 0, "BEARISH": 0, "NEUTRAL": 0}
@@ -3005,30 +3061,50 @@ async def get_news_stats(
         total = len(rows)
 
         for row in rows:
-            raw, _processed, sent = _unpack_news_projection_row(row)
-            ch = str(raw.source or "unknown")
+            if len(row) == 3:
+                raw_obj, _processed_obj, sent_obj = row
+                raw_source = getattr(raw_obj, "source", None)
+                raw_publisher = getattr(raw_obj, "publisher", None)
+                fallback_payload = getattr(raw_obj, "raw_payload", None)
+                sent_label = getattr(sent_obj, "label", None) if sent_obj is not None else None
+                sent_event_type = getattr(sent_obj, "event_type", None) if sent_obj is not None else None
+                sent_final_score = getattr(sent_obj, "final_score", None) if sent_obj is not None else None
+                sent_conf = getattr(sent_obj, "confidence_calibrated", None) if sent_obj is not None else None
+                sent_rel = getattr(sent_obj, "relevance_score", None) if sent_obj is not None else None
+            else:
+                (
+                    raw_source,
+                    raw_publisher,
+                    fallback_payload,
+                    sent_label,
+                    sent_event_type,
+                    sent_final_score,
+                    sent_conf,
+                    sent_rel,
+                ) = row
+            ch = str(raw_source or "unknown")
             channel_dist[ch] = channel_dist.get(ch, 0) + 1
-            pub = getattr(raw, "publisher", None) or _extract_publisher(raw.raw_payload)
+            pub = raw_publisher or (_extract_publisher(fallback_payload) if fallback_payload is not None else None)
             if pub:
                 acc = publisher_acc.setdefault(pub, {"count": 0, "score_sum": 0.0})
                 acc["count"] += 1
-                if sent is not None and sent.final_score is not None:
-                    acc["score_sum"] += float(sent.final_score)
-            if sent is None:
+                if sent_final_score is not None:
+                    acc["score_sum"] += float(sent_final_score)
+            if sent_label is None and sent_final_score is None and sent_event_type is None:
                 continue
             scored_count += 1
-            if sent.label in label_dist:
-                label_dist[sent.label] += 1
-            else:
-                label_dist[sent.label] = label_dist.get(sent.label, 0) + 1
-            etype = sent.event_type or "unknown"
+            if sent_label in label_dist:
+                label_dist[sent_label] += 1
+            elif sent_label is not None:
+                label_dist[sent_label] = label_dist.get(sent_label, 0) + 1
+            etype = sent_event_type or "unknown"
             event_dist[etype] = event_dist.get(etype, 0) + 1
-            if sent.final_score is not None:
-                score_sum += float(sent.final_score)
-            if sent.confidence_calibrated is not None:
-                conf_sum += float(sent.confidence_calibrated)
-            if sent.relevance_score is not None:
-                rel_sum += float(sent.relevance_score)
+            if sent_final_score is not None:
+                score_sum += float(sent_final_score)
+            if sent_conf is not None:
+                conf_sum += float(sent_conf)
+            if sent_rel is not None:
+                rel_sum += float(sent_rel)
 
         top_publishers = sorted(
             (
@@ -3076,7 +3152,7 @@ async def get_news_stats(
     response_model=NewsItem,
     summary="Full detail for a single news article",
 )
-async def get_news_item(processed_id: int):
+def get_news_item(processed_id: int):
     with SessionLocal() as session:
         row = (
             _news_projection_query(session)
@@ -3114,7 +3190,7 @@ async def get_cuprum_explain_date(
     locale: str = Query(default="en", pattern=r"^(en|tr)$", description="Output language (en|tr)"),
     symbol: str = Query(default=TARGET_SYMBOL, max_length=20),
 ):
-    from app.cuprum_memory import explain_cuprum_date
+    from app.cuprum_memory import explain_cuprum_date_managed
 
     forwarded = request.headers.get("x-forwarded-for", "")
     client_ip = (
@@ -3123,14 +3199,13 @@ async def get_cuprum_explain_date(
         else (request.client.host if request.client else "unknown")
     )
     try:
-        with SessionLocal() as session:
-            result = await explain_cuprum_date(
-                session,
-                symbol=symbol.strip() or TARGET_SYMBOL,
-                target_date_str=date,
-                locale=locale,
-                client_ip=client_ip,
-            )
+        result = await explain_cuprum_date_managed(
+            SessionLocal,
+            symbol=symbol.strip() or TARGET_SYMBOL,
+            target_date_str=date,
+            locale=locale,
+            client_ip=client_ip,
+        )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     if result.get("cached") or result.get("source") == "llm":
@@ -3139,6 +3214,6 @@ async def get_cuprum_explain_date(
 
 
 @app.get("/robots.txt", include_in_schema=False)
-async def get_robots_txt() -> Response:
+def get_robots_txt() -> Response:
     """Serve robots.txt so crawlers and HF proxy checks do not log 404s."""
     return Response(content="User-agent: *\nDisallow: /api/\n", media_type="text/plain")

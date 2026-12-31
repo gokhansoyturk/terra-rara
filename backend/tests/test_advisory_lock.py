@@ -131,7 +131,7 @@ async def test_pipeline_run_status_preserves_running_on_inconclusive_lock(monkey
     import adapters.db.lock as db_lock
     monkeypatch.setattr(db_lock, "is_lock_held", fake_is_lock_held)
 
-    result = await main.get_pipeline_run_status("run-123")
+    result = main.get_pipeline_run_status("run-123")
 
     # Run should remain running, never failed with worker_lost_lock_before_finalizing
     assert result["status"] == "running"

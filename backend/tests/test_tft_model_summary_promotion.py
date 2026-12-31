@@ -86,7 +86,7 @@ def test_tft_summary_does_not_fall_back_to_rejected_candidate(monkeypatch):
     monkeypatch.setattr(main, "SessionLocal", lambda: session)
 
     with pytest.raises(HTTPException) as exc_info:
-        asyncio.run(main.get_tft_summary("HG=F"))
+        main.get_tft_summary("HG=F")
 
     assert exc_info.value.status_code == 404
     assert "quality-gate-passed" in str(exc_info.value.detail)
@@ -107,7 +107,7 @@ def test_tft_summary_prefers_persisted_encoder_importance(monkeypatch, tmp_path)
     )
     monkeypatch.setattr(main, "SessionLocal", lambda: _fake_session_for(meta))
 
-    summary = asyncio.run(main.get_tft_summary("HG=F"))
+    summary = main.get_tft_summary("HG=F")
 
     assert _feature_importance_pairs(summary) == [("b", 0.6), ("a", 0.4)]
     assert summary["variable_importance_method"] == "vsn_encoder"
@@ -128,7 +128,7 @@ def test_tft_summary_falls_back_to_mrmr_when_importance_malformed(
     )
     monkeypatch.setattr(main, "SessionLocal", lambda: _fake_session_for(meta))
 
-    summary = asyncio.run(main.get_tft_summary("HG=F"))
+    summary = main.get_tft_summary("HG=F")
 
     assert _feature_importance_pairs(summary) == [
         ("HG_F_lag_ret1", 0.8),
@@ -146,7 +146,7 @@ def test_tft_summary_returns_empty_importance_without_any_source(
     )
     monkeypatch.setattr(main, "SessionLocal", lambda: _fake_session_for(meta))
 
-    summary = asyncio.run(main.get_tft_summary("HG=F"))
+    summary = main.get_tft_summary("HG=F")
 
     assert summary["variable_importance"] == []
     assert summary["variable_importance_method"] is None
@@ -191,7 +191,7 @@ def test_tft_summary_never_serves_a_rejected_candidate_row(
         monkeypatch.setattr(main, "SessionLocal", ServerSession)
 
         with pytest.raises(HTTPException) as excinfo:
-            asyncio.run(main.get_tft_summary("HG=F"))
+            main.get_tft_summary("HG=F")
 
         assert excinfo.value.status_code == 404
         assert "quality-gate-passed" in excinfo.value.detail

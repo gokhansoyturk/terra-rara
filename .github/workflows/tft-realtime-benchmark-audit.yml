@@ -1,5 +1,8 @@
 name: "Validation: 5D Real-Time Cutoffs & 8-Fold Benchmark Audit"
 
+permissions:
+  contents: read
+
 on:
   workflow_dispatch:
 
@@ -10,6 +13,10 @@ env:
   CUBLAS_WORKSPACE_CONFIG: ":4096:8"
   OMP_NUM_THREADS: "1"
   MKL_NUM_THREADS: "1"
+
+concurrency:
+  group: tft-realtime-benchmark-audit
+  cancel-in-progress: false
 
 jobs:
   audit-shard:

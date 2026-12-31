@@ -603,6 +603,7 @@ async def _execute_pipeline_stages_v2(
     except Exception as e:
         logger.error(f"[run_id={run_id}] Stage 1c failed: {e}")
         result["cutoff_error"] = str(e)
+        session.rollback()
     
     # -------------------------------------------------------------------------
     # Stage 1d: Price ingestion (existing)
@@ -1324,6 +1325,7 @@ async def _execute_pipeline_stages_v2(
         except Exception as e:
             logger.warning(f"[run_id={run_id}] Stage 6 failed: {e}")
             result["commentary_generated"] = False
+            session.rollback()
     else:
         logger.warning(f"[run_id={run_id}] Stage 6 skipped: no snapshot generated")
         result["commentary_generated"] = False

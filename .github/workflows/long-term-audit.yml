@@ -1,5 +1,8 @@
 name: "Validation: Long-Term v5 Purged WF Audit"
 
+permissions:
+  contents: read
+
 on:
   schedule:
     # Weekly audit: Sunday 19:30 UTC (between Screener 18:00 UTC and 5D TFT Training 21:00 UTC)

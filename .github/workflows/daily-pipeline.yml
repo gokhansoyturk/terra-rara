@@ -1,5 +1,7 @@
 name: "Pipeline: Daily Forecast & Sentiment Refresh"
 
+permissions: {}
+
 on:
     schedule:
         # Tue-Sat 01:37 UTC (after Mon-Fri US settlement + OpenRouter UTC quota reset;

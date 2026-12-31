@@ -23,12 +23,14 @@ from typing import Any, Optional
 from sqlalchemy.exc import IntegrityError
 
 from .commentary import (
-    _clean_json_content,
     _clean_memory_note,
-    _extract_chat_message_content,
     _looks_like_structured_blob,
-    _repair_json_string,
     get_commentary_from_db,
+)
+from .llm_parsing import (
+    clean_json_content as _clean_json_content,
+    extract_chat_message_content as _extract_chat_message_content,
+    repair_json_string as _repair_json_string,
 )
 from .gemini_client import (
     GeminiError,
@@ -632,5 +634,191 @@ async def explain_cuprum_date(
         "price_return_5d_pct": ctx.get("return_5d_pct"),
         "headline_count": int(ctx.get("headline_count") or 0),
         "model_name": None,
+        "rate_limited": False,
+    }
+
+
+async def explain_cuprum_date_managed(
+    session_factory,
+    *,
+    symbol: str,
+    target_date_str: str,
+    locale: str = "en",
+    client_ip: str = "unknown",
+    settings: Optional[Settings] = None,
+) -> dict[str, Any]:
+    """Two-phase wrapper that releases the DB connection before awaiting LLM calls."""
+    date_str, _ = _validate_target_date(target_date_str)
+    loc = "tr" if str(locale or "en").lower().startswith("tr") else "en"
+    active_settings = settings or get_settings()
+
+    with session_factory() as session:
+        precomputed = _lookup_precomputed_note(session, symbol, date_str, loc)
+        if precomputed:
+            ret1, ret5 = _compute_session_returns(session, symbol, date_str)
+            return {
+                "symbol": symbol,
+                "date": date_str,
+                "locale": loc,
+                "note": precomputed,
+                "source": "precomputed",
+                "cached": True,
+                "price_return_1d_pct": ret1,
+                "price_return_5d_pct": ret5,
+                "headline_count": 0,
+                "model_name": None,
+                "rate_limited": False,
+            }
+
+        cached_row = (
+            session.query(CuprumDateNote)
+            .filter(
+                CuprumDateNote.symbol == symbol,
+                CuprumDateNote.target_date == date_str,
+                CuprumDateNote.locale == loc,
+            )
+            .first()
+        )
+        if cached_row is not None and cached_row.note and cached_row.source_mode == _CACHE_SOURCE_MODE:
+            ret1 = cached_row.price_return_1d_pct
+            ret5 = cached_row.price_return_5d_pct
+            if ret5 is None:
+                computed_ret1, computed_ret5 = _compute_session_returns(session, symbol, date_str)
+                dirty = False
+                if computed_ret5 is not None:
+                    cached_row.price_return_5d_pct = computed_ret5
+                    ret5 = computed_ret5
+                    dirty = True
+                if ret1 is None and computed_ret1 is not None:
+                    cached_row.price_return_1d_pct = computed_ret1
+                    ret1 = computed_ret1
+                    dirty = True
+                if dirty:
+                    try:
+                        session.commit()
+                    except Exception as exc:
+                        session.rollback()
+                        logger.warning(
+                            "Failed to backfill returns for CuprumDateNote %s %s (%s): %s",
+                            symbol,
+                            date_str,
+                            loc,
+                            exc,
+                        )
+            return {
+                "symbol": symbol,
+                "date": date_str,
+                "locale": loc,
+                "note": cached_row.note,
+                "source": "db_cache",
+                "cached": True,
+                "price_return_1d_pct": ret1,
+                "price_return_5d_pct": ret5,
+                "headline_count": int(cached_row.headline_count or 0),
+                "model_name": cached_row.model_name,
+                "rate_limited": False,
+            }
+
+        ctx = build_single_date_context(session, symbol, date_str)
+
+    has_provider = bool(get_configured_gemini_key(active_settings) or get_configured_api_keys(active_settings))
+    if not has_provider:
+        return {
+            "symbol": symbol,
+            "date": date_str,
+            "locale": loc,
+            "note": _build_deterministic_date_note(date_str, loc, ctx),
+            "source": "deterministic_fallback",
+            "cached": False,
+            "price_return_1d_pct": ctx.get("return_1d_pct"),
+            "price_return_5d_pct": ctx.get("return_5d_pct"),
+            "headline_count": int(ctx.get("headline_count") or 0),
+            "model_name": None,
+            "rate_limited": False,
+        }
+
+    if not _allow_llm_call(client_ip):
+        return {
+            "symbol": symbol,
+            "date": date_str,
+            "locale": loc,
+            "note": _build_deterministic_date_note(date_str, loc, ctx),
+            "source": "deterministic_fallback",
+            "cached": False,
+            "price_return_1d_pct": ctx.get("return_1d_pct"),
+            "price_return_5d_pct": ctx.get("return_5d_pct"),
+            "headline_count": int(ctx.get("headline_count") or 0),
+            "model_name": None,
+            "rate_limited": True,
+        }
+
+    # DB connection is already returned to the pool before awaiting external LLM I/O.
+    note, model_name = await _generate_note_via_llm(date_str, loc, ctx, active_settings)
+    if not note:
+        return {
+            "symbol": symbol,
+            "date": date_str,
+            "locale": loc,
+            "note": _build_deterministic_date_note(date_str, loc, ctx),
+            "source": "deterministic_fallback",
+            "cached": False,
+            "price_return_1d_pct": ctx.get("return_1d_pct"),
+            "price_return_5d_pct": ctx.get("return_5d_pct"),
+            "headline_count": int(ctx.get("headline_count") or 0),
+            "model_name": None,
+            "rate_limited": False,
+        }
+
+    with session_factory() as write_session:
+        try:
+            existing = (
+                write_session.query(CuprumDateNote)
+                .filter(
+                    CuprumDateNote.symbol == symbol,
+                    CuprumDateNote.target_date == date_str,
+                    CuprumDateNote.locale == loc,
+                )
+                .first()
+            )
+            if existing is not None:
+                existing.note = note
+                existing.price_return_1d_pct = ctx.get("return_1d_pct")
+                existing.price_return_5d_pct = ctx.get("return_5d_pct")
+                existing.headline_count = int(ctx.get("headline_count") or 0)
+                existing.source_mode = _CACHE_SOURCE_MODE
+                existing.model_name = model_name
+                existing.created_at = datetime.now(timezone.utc)
+            else:
+                write_session.add(
+                    CuprumDateNote(
+                        symbol=symbol,
+                        target_date=date_str,
+                        locale=loc,
+                        note=note,
+                        price_return_1d_pct=ctx.get("return_1d_pct"),
+                        price_return_5d_pct=ctx.get("return_5d_pct"),
+                        headline_count=int(ctx.get("headline_count") or 0),
+                        source_mode=_CACHE_SOURCE_MODE,
+                        model_name=model_name,
+                    )
+                )
+            write_session.commit()
+        except IntegrityError:
+            write_session.rollback()
+        except Exception as exc:
+            write_session.rollback()
+            logger.warning("Failed to cache CuprumDateNote for %s %s (%s): %s", symbol, date_str, loc, exc)
+
+    return {
+        "symbol": symbol,
+        "date": date_str,
+        "locale": loc,
+        "note": note,
+        "source": "llm",
+        "cached": False,
+        "price_return_1d_pct": ctx.get("return_1d_pct"),
+        "price_return_5d_pct": ctx.get("return_5d_pct"),
+        "headline_count": int(ctx.get("headline_count") or 0),
+        "model_name": model_name,
         "rate_limited": False,
     }

@@ -13,6 +13,7 @@ import {
   type WindowFilter,
 } from '../features/validation/WindowConsistencyStrip';
 import { LongTermValidationSection } from '../features/validation/LongTermValidationSection';
+import { computeQualityGateThresholds } from '../features/forecast/ModelReliability';
 import { ThresholdGauge, type GaugeStatus } from '../features/evidence/ThresholdGauge';
 import { fmtInt, fmtNum, fmtPct, fmtTimestamp, isFiniteNum } from '../features/evidence/evidence-format';
 import { usePreferences } from '../contexts/PreferencesContext';
@@ -113,8 +114,9 @@ export const ValidationPage = () => {
   const nWindows = summary.n_windows;
   const totalSamples = summary.total_samples;
 
-  const daStatus: GaugeStatus = !isFiniteNum(da) ? 'N/A' : da >= 0.52 ? 'PASS' : 'FAIL';
-  const sharpeStatus: GaugeStatus = !isFiniteNum(sharpe) ? 'N/A' : sharpe >= 0 ? 'PASS' : 'FAIL';
+  const gate = computeQualityGateThresholds(totalSamples);
+  const daStatus: GaugeStatus = !isFiniteNum(da) ? 'N/A' : da >= gate.minWeeklyDa ? 'PASS' : 'FAIL';
+  const sharpeStatus: GaugeStatus = !isFiniteNum(sharpe) ? 'N/A' : sharpe >= gate.minWeeklySharpe ? 'PASS' : 'FAIL';
   const vrStatus: GaugeStatus = !isFiniteNum(vr)
     ? 'N/A'
     : vr >= 0.25 && vr <= 2.5
@@ -160,13 +162,13 @@ export const ValidationPage = () => {
           <div className="cm-metric-grid cm-ev-hairline-grid cm-ev-hairline-grid--cols-3">
             <div className="cm-metric" data-cm-route-reveal="surface">
               <p className="cm-metric-label">{t('validation.da')}</p>
-              <p className={`cm-metric-value cm-tabular cm-tone-${isFiniteNum(da) ? (da >= 0.52 ? 'good' : 'bad') : 'neutral'}`}>
+              <p className={`cm-metric-value cm-tabular cm-tone-${isFiniteNum(da) ? (da >= gate.minWeeklyDa ? 'good' : 'bad') : 'neutral'}`}>
                 {fmtPct(da, 2, readyLocale)}
               </p>
               <ThresholdGauge
                 value={da}
                 domain={[0.3, 0.7]}
-                min={0.52}
+                min={gate.minWeeklyDa}
                 tick={0.5}
                 status={daStatus}
                 lowLabel={fmt.pct(0.3, 0)}
@@ -177,13 +179,13 @@ export const ValidationPage = () => {
 
             <div className="cm-metric" data-cm-route-reveal="surface">
               <p className="cm-metric-label">{t('validation.sharpe')}</p>
-              <p className={`cm-metric-value cm-tabular cm-tone-${isFiniteNum(sharpe) ? (sharpe >= 0 ? 'good' : 'bad') : 'neutral'}`}>
+              <p className={`cm-metric-value cm-tabular cm-tone-${isFiniteNum(sharpe) ? (sharpe >= gate.minWeeklySharpe ? 'good' : 'bad') : 'neutral'}`}>
                 {fmtNum(sharpe, 3, readyLocale)}
               </p>
               <ThresholdGauge
                 value={sharpe}
                 domain={[-1.5, 2.0]}
-                min={0}
+                min={gate.minWeeklySharpe}
                 tick={0}
                 status={sharpeStatus}
                 lowLabel={fmt.num(-1.5, 1)}

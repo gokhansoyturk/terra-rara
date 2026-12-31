@@ -945,7 +945,7 @@ def test_latest_backtest_prefers_tft_report_and_flattens_top_level_metrics(monke
     )
     _persist_report_to_db(xgb_res, kind="xgb_challenger")
 
-    payload = asyncio.run(main.get_latest_backtest("HG=F"))
+    payload = main.get_latest_backtest("HG=F")
     assert payload["available"] is True
     assert payload["verdict"] == "TFT_SUPERIOR"
     assert payload["summary_metrics"]["directional_accuracy"] == pytest.approx(0.535)
@@ -1273,7 +1273,7 @@ def test_get_history_and_inference_deduplicate_same_calendar_day_price_bars(monk
             monkeypatch.setattr(app_db, "SessionLocal", SessionDup)
             monkeypatch.setattr(inference, "get_settings", lambda: fake_settings)
 
-            hist = asyncio.run(main.get_history(symbol="HG=F", days=60))
+            hist = main.get_history(symbol="HG=F", days=60)
             assert len(hist.data) == len(bar_days)
             assert [pt.date for pt in hist.data] == [d.strftime("%Y-%m-%d") for d in bar_days]
             assert hist.data[-1].price == pytest.approx(round(float(closes[-1] * 1.001), 4))

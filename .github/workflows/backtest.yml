@@ -1,5 +1,8 @@
 name: "Validation: 5D Walk-Forward Backtest"
 
+permissions:
+    contents: read
+
 on:
     # Manual run from the Actions UI
     workflow_dispatch:
