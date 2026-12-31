@@ -1798,12 +1798,6 @@
   gap: 0.45rem;
 }
 
-.cm-macro-summary__range .cm-weekly-range-head {
-  flex-wrap: wrap;
-  gap: 0.2rem 0.65rem;
-  margin-bottom: 0.15rem;
-}
-
 /* 3-Zone Price-vs-Fair-Value Ladder (Two-lane: pure pin track + separate label strip) */
 .cm-lt-ladder {
   padding-top: 1.7rem;
@@ -1834,8 +1828,8 @@
   height: 100%;
 }
 
-.cm-lt-ladder__zone--buy {
-  background: color-mix(in srgb, var(--cm-positive) 16%, transparent);
+.cm-lt-ladder__zone--bear {
+  background: color-mix(in srgb, var(--cm-negative) 16%, transparent);
 }
 
 .cm-lt-ladder__zone--balance {
@@ -1843,8 +1837,8 @@
   border-inline: 1px solid color-mix(in srgb, var(--cm-border) 90%, transparent);
 }
 
-.cm-lt-ladder__zone--sell {
-  background: color-mix(in srgb, var(--cm-negative) 16%, transparent);
+.cm-lt-ladder__zone--bull {
+  background: color-mix(in srgb, var(--cm-positive) 16%, transparent);
 }
 
 .cm-lt-ladder__label-lane {
@@ -1869,9 +1863,9 @@
   user-select: none;
 }
 
-.cm-lt-ladder__zone-label--buy {
-  background: color-mix(in srgb, var(--cm-positive) 8%, var(--cm-surface));
-  color: color-mix(in srgb, var(--cm-positive) 92%, var(--cm-text));
+.cm-lt-ladder__zone-label--bear {
+  background: color-mix(in srgb, var(--cm-negative) 8%, var(--cm-surface));
+  color: color-mix(in srgb, var(--cm-negative) 92%, var(--cm-text));
 }
 
 .cm-lt-ladder__zone-label--balance {
@@ -1880,9 +1874,9 @@
   border-inline: 1px solid color-mix(in srgb, var(--cm-border) 85%, transparent);
 }
 
-.cm-lt-ladder__zone-label--sell {
-  background: color-mix(in srgb, var(--cm-negative) 8%, var(--cm-surface));
-  color: color-mix(in srgb, var(--cm-negative) 92%, var(--cm-text));
+.cm-lt-ladder__zone-label--bull {
+  background: color-mix(in srgb, var(--cm-positive) 8%, var(--cm-surface));
+  color: color-mix(in srgb, var(--cm-positive) 92%, var(--cm-text));
 }
 
 .cm-lt-ladder__ghost-trail {

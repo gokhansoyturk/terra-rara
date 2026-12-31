@@ -282,7 +282,6 @@ export function LongTermOutlookPanel({
         ? 'OVERVALUED'
         : 'FAIR_VALUE');
   const valuationLabel = localizeValuationRegime(valRaw, readyLocale, t);
-  const displayAsymmetry = activeForecast.core_asymmetry_ratio ?? activeForecast.asymmetry_ratio;
   const isBearish = activeForecast.stance === 'BEARISH';
   const isBullish = activeForecast.stance === 'BULLISH';
   const isActiveSignal = (activeForecast.signal_active ?? (isBullish || isBearish)) && (isBullish || isBearish);
@@ -334,8 +333,10 @@ export function LongTermOutlookPanel({
     hasPrevAnchor && prevState!.stance.toUpperCase() !== activeForecast.stance.toUpperCase();
   const showTransitionChip = hasPrevAnchor && (prevStanceChanged || prevSpotDelta >= 0.02);
   const showGhostTrail = hasPrevAnchor && prevSpotDelta >= 0.02;
+  const currentShortDate = data.as_of_date ? fmt.utcDate(data.as_of_date, true) : null;
+  const prevShortDate = prevState?.as_of_date ? fmt.utcDate(prevState.as_of_date, true) : null;
 
-  // 3-Zone Price-vs-Fair-Value Ladder geometry (strictly derived from published quantiles & spot)
+  // Number-line 3-Zone Price Ladder: Negative/Bear (-) left -> Hold/Balance (0) center -> Positive/Bull (+) right
   const q25 = activeForecast.price_q25;
   const q50 = activeForecast.target_price_q50;
   const q75 = activeForecast.price_q75;
@@ -352,24 +353,33 @@ export function LongTermOutlookPanel({
     finite(comp.horizon_vol) && comp.horizon_vol > 0
       ? comp.horizon_vol
       : Math.max(activeForecast.regime_threshold_pct / 50, 0.04);
-  const baseHalf = q50 * Math.max(0.012, Math.min(0.28 * sigmaH, 0.055));
-  let balLow = Math.max(q25, q50 - baseHalf);
-  let balHigh = Math.min(q75, q50 + baseHalf);
+  const baseHalf = spotPx * Math.max(0.012, Math.min(0.28 * sigmaH, 0.055));
+  let balLow = Math.max(q25, spotPx - baseHalf);
+  let balHigh = Math.min(q75, spotPx + baseHalf);
   const minVisualGap = scaleSpan * 0.05;
-  if (isBullish && spotPx < q50) {
-    balLow = Math.min(q50 - Math.min(minVisualGap, (q50 - spotPx) * 0.35), Math.max(balLow, spotPx + (q50 - spotPx) * 0.35));
-  } else if (isBearish && spotPx > q50) {
-    balHigh = Math.max(q50 + Math.min(minVisualGap, (spotPx - q50) * 0.35), Math.min(balHigh, spotPx - (spotPx - q50) * 0.35));
+  if (isBearish && q50 < spotPx) {
+    // Bearish target sits cleanly in the LEFT negative (-) zone
+    balLow = Math.max(
+      q50 + Math.min(minVisualGap, (spotPx - q50) * 0.35),
+      Math.min(balLow, spotPx - (spotPx - q50) * 0.35),
+    );
+  } else if (isBullish && q50 > spotPx) {
+    // Bullish target sits cleanly in the RIGHT positive (+) zone
+    balHigh = Math.min(
+      q50 - Math.min(minVisualGap, (q50 - spotPx) * 0.35),
+      Math.max(balHigh, spotPx + (q50 - spotPx) * 0.35),
+    );
   } else if (!isActiveSignal) {
+    // Neutral / Hold: both origin (Baz) and target (Q50) sit inside the center 0 balance band
     const pad = scaleSpan * 0.045;
-    balLow = Math.min(balLow, spotPx - pad);
-    balHigh = Math.max(balHigh, spotPx + pad);
+    balLow = Math.min(balLow, Math.min(spotPx, q50) - pad);
+    balHigh = Math.max(balHigh, Math.max(spotPx, q50) + pad);
   }
-  const zoneBuyEndPct = Math.max(14, Math.min(62, positionOnRange(balLow, scaleMin, scaleMax)));
-  const zoneBalEndPct = Math.max(zoneBuyEndPct + 20, Math.min(86, positionOnRange(balHigh, scaleMin, scaleMax)));
-  const buyWidthPct = zoneBuyEndPct;
-  const balWidthPct = zoneBalEndPct - zoneBuyEndPct;
-  const sellWidthPct = Math.max(10, 100 - zoneBalEndPct);
+  const zoneBearEndPct = Math.max(14, Math.min(62, positionOnRange(balLow, scaleMin, scaleMax)));
+  const zoneBalEndPct = Math.max(zoneBearEndPct + 20, Math.min(86, positionOnRange(balHigh, scaleMin, scaleMax)));
+  const bearWidthPct = zoneBearEndPct;
+  const balWidthPct = zoneBalEndPct - zoneBearEndPct;
+  const bullWidthPct = Math.max(10, 100 - zoneBalEndPct);
 
   const spotPinPct = positionOnRange(spotPx, scaleMin, scaleMax);
   const targetPinPct = positionOnRange(q50, scaleMin, scaleMax);
@@ -481,15 +491,23 @@ export function LongTermOutlookPanel({
           )}
 
           <div className="cm-lt-origin-row cm-tabular">
-            <span className="cm-lt-origin-badge" data-testid="lt-origin-anchor">
+            <span
+              className="cm-lt-origin-badge"
+              data-testid="lt-origin-anchor"
+              title={data.as_of_date ? `${t('lt.originAnchor')} ${formatPrice(activeForecast.reference_price)} (${data.as_of_date})` : undefined}
+            >
               <span>{t('lt.originAnchor')}</span>
               <strong>{formatPrice(activeForecast.reference_price)}</strong>
-              {data.as_of_date && <span className="cm-lt-origin-badge__date">({data.as_of_date})</span>}
+              {currentShortDate && <span className="cm-lt-origin-badge__date">({currentShortDate})</span>}
             </span>
             {showTransitionChip && prevState && (
-              <span className="cm-lt-transition-chip" data-testid="lt-transition-chip">
-                {t('lt.prevPin')} {formatPrice(prevState.reference_price)} ({shortStanceLabel(prevState.stance, t)}) →{' '}
-                {formatPrice(activeForecast.reference_price)} ({shortStanceLabel(activeForecast.stance, t)})
+              <span
+                className="cm-lt-transition-chip"
+                data-testid="lt-transition-chip"
+                title={prevState.as_of_date ? `${prevState.as_of_date} → ${data.as_of_date ?? ''}` : undefined}
+              >
+                {prevShortDate ?? t('lt.prevPin')}: {formatPrice(prevState.reference_price)} ({shortStanceLabel(prevState.stance, t)}) →{' '}
+                {currentShortDate ? `${currentShortDate}: ` : ''}{formatPrice(activeForecast.reference_price)} ({shortStanceLabel(activeForecast.stance, t)})
               </span>
             )}
           </div>
@@ -513,14 +531,6 @@ export function LongTermOutlookPanel({
         </div>
 
         <div className="cm-macro-summary__range">
-          <div className="cm-weekly-range-head">
-            <span>{t('lt.coreRange50')}</span>
-            <span className="cm-tabular">
-              {finite(displayAsymmetry) ? `R/R ${fmt.num(displayAsymmetry, 2)}x · ` : ''}
-              {t('lt.range80')}: {formatPrice(activeForecast.price_q10)} – {formatPrice(activeForecast.price_q90)}
-            </span>
-          </div>
-
           <div
             className="cm-lt-ladder"
             data-testid="lt-price-ladder"
@@ -535,9 +545,9 @@ export function LongTermOutlookPanel({
               {/* Top Pin Lane: pure geometry (colors, trail, bridge, dots) — zero text inside */}
               <div className="cm-lt-ladder__pin-lane">
                 <div className="cm-lt-ladder__zones">
-                  <div className="cm-lt-ladder__zone cm-lt-ladder__zone--buy" style={{ width: `${buyWidthPct.toFixed(1)}%` }} />
+                  <div className="cm-lt-ladder__zone cm-lt-ladder__zone--bear" style={{ width: `${bearWidthPct.toFixed(1)}%` }} />
                   <div className="cm-lt-ladder__zone cm-lt-ladder__zone--balance" style={{ width: `${balWidthPct.toFixed(1)}%` }} />
-                  <div className="cm-lt-ladder__zone cm-lt-ladder__zone--sell" style={{ width: `${sellWidthPct.toFixed(1)}%` }} />
+                  <div className="cm-lt-ladder__zone cm-lt-ladder__zone--bull" style={{ width: `${bullWidthPct.toFixed(1)}%` }} />
                 </div>
 
                 {ghostPinPct !== null && prevState && (
@@ -553,7 +563,7 @@ export function LongTermOutlookPanel({
                       className="cm-lt-ladder__pin cm-lt-ladder__pin--ghost"
                       style={{ left: `${ghostPinPct.toFixed(2)}%` }}
                       data-testid="lt-ghost-pin"
-                      title={`${t('lt.prevPin')} ${formatPrice(prevState.reference_price)}${prevState.as_of_date ? ` (${prevState.as_of_date})` : ''}`}
+                      title={`${prevShortDate ?? t('lt.prevPin')}: ${formatPrice(prevState.reference_price)}${prevState.as_of_date ? ` (${prevState.as_of_date})` : ''}`}
                     >
                       <div className="cm-lt-ladder__ghost-dot" />
                     </div>
@@ -595,16 +605,16 @@ export function LongTermOutlookPanel({
                 </div>
               </div>
 
-              {/* Bottom Label Lane: proportional zone labels separated from pin geometry */}
+              {/* Bottom Label Lane: proportional zone labels (- -> 0 -> +) separated from pin geometry */}
               <div className="cm-lt-ladder__label-lane">
-                <div className="cm-lt-ladder__zone-label cm-lt-ladder__zone-label--buy" style={{ width: `${buyWidthPct.toFixed(1)}%` }}>
-                  {buyWidthPct >= 22 ? t('lt.zoneBuy') : null}
+                <div className="cm-lt-ladder__zone-label cm-lt-ladder__zone-label--bear" style={{ width: `${bearWidthPct.toFixed(1)}%` }}>
+                  {bearWidthPct >= 20 ? t('lt.zoneBear') : null}
                 </div>
                 <div className="cm-lt-ladder__zone-label cm-lt-ladder__zone-label--balance" style={{ width: `${balWidthPct.toFixed(1)}%` }}>
-                  {balWidthPct >= 22 ? t('lt.zoneBalance') : null}
+                  {balWidthPct >= 20 ? t('lt.zoneBalance') : null}
                 </div>
-                <div className="cm-lt-ladder__zone-label cm-lt-ladder__zone-label--sell" style={{ width: `${sellWidthPct.toFixed(1)}%` }}>
-                  {sellWidthPct >= 22 ? t('lt.zoneOverextended') : null}
+                <div className="cm-lt-ladder__zone-label cm-lt-ladder__zone-label--bull" style={{ width: `${bullWidthPct.toFixed(1)}%` }}>
+                  {bullWidthPct >= 20 ? t('lt.zoneBull') : null}
                 </div>
               </div>
 
@@ -614,7 +624,7 @@ export function LongTermOutlookPanel({
                   className={clsx('cm-lt-ladder__callout cm-lt-ladder__callout--ghost cm-tabular', pinEdgeClass(ghostPinPct))}
                   style={{ left: `${ghostPinPct.toFixed(2)}%` }}
                 >
-                  {t('lt.prevPin')} {formatPrice(prevState.reference_price)}
+                  {prevShortDate ?? t('lt.prevPin')} {formatPrice(prevState.reference_price)}
                 </span>
               )}
               <span

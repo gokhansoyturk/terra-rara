@@ -177,12 +177,10 @@ export const CopperRadarCard = memo(function CopperRadarCard({
     return buildOrganicClosedPath(pts);
   }, [canRenderPolygon, plottedAxes]);
 
-  const compositeIntensityText = finite(scorecard?.composite_score)
-    ? fmt.pct(Math.abs(scorecard!.composite_score), 0)
-    : '—';
   const compositeOutOf100 = finite(scorecard?.composite_score)
     ? Math.round(Math.max(0, Math.min(100, (scorecard!.composite_score + 1) * 50)))
     : null;
+  const compositeScoreText = compositeOutOf100 !== null ? `${fmt.int(compositeOutOf100)}/100` : '—';
 
   const cleanOpportunities = opportunities.filter(Boolean);
   const cleanRisks = risks.filter(Boolean);
@@ -228,7 +226,7 @@ export const CopperRadarCard = memo(function CopperRadarCard({
                 data-testid="copper-radar-composite"
                 title={compositeOutOf100 !== null ? t('radar.outOf100', { score: compositeOutOf100 }) : undefined}
               >
-                {stanceGlyph(scorecard.composite_stance)} {localizeStance(scorecard.composite_stance, readyLocale, t)} · {compositeIntensityText}
+                {stanceGlyph(scorecard.composite_stance)} {localizeStance(scorecard.composite_stance, readyLocale, t)} · {compositeScoreText}
               </span>
             )}
           </div>

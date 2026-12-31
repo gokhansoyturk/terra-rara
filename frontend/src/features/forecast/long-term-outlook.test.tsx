@@ -230,7 +230,7 @@ describe('LongTermOutlookPanel', () => {
     expect(screen.getByTestId('lt-conviction-readout')).toHaveTextContent('HIGH conviction · 62%');
     expect(screen.getByText('$4.82')).toBeVisible();
     expect(screen.getByText('$5.26')).toBeVisible();
-    expect(screen.getByText(/80% Range: \$4\.61 – \$5\.48/)).toBeVisible();
+    expect(screen.queryByText(/80% Range:/)).not.toBeInTheDocument();
 
     const valBadge = screen.getByTestId('long-term-validation-badge');
     expect(valBadge).toHaveTextContent('Backtested');
@@ -381,7 +381,7 @@ describe('LongTermOutlookPanel', () => {
     // Defaults to 60D in lt_committee_v3
     expect(screen.getByTestId('lt-target-price')).toHaveTextContent('$4.78');
     expect(screen.getByTestId('lt-stance-readout')).toHaveTextContent('STRONG UNDERWEIGHT');
-    expect(screen.getByText(/R\/R 0\.68x/)).toBeVisible();
+    expect(screen.queryByText(/R\/R 0\.68x/)).not.toBeInTheDocument();
     expect(screen.getByText('Macro Backdrop')).toBeVisible();
 
     const details = screen.getByTestId('lt-technical-details') as HTMLDetailsElement;
@@ -399,7 +399,7 @@ describe('LongTermOutlookPanel', () => {
     expect(screen.getByTestId('lt-valuation-regime')).toHaveTextContent('UNDERVALUED');
     expect(screen.getByTestId('lt-target-price')).toHaveTextContent('$5.25');
     expect(screen.getByTestId('lt-stance-readout')).toHaveTextContent('OVERWEIGHT');
-    expect(screen.getByText(/R\/R 1\.42x/)).toBeVisible();
+    expect(screen.queryByText(/R\/R 1\.42x/)).not.toBeInTheDocument();
     expect(screen.getByTestId('lt-invalidation-trigger')).toHaveTextContent('LME Tightness weakens');
   });
 
@@ -574,10 +574,48 @@ describe('LongTermOutlookPanel', () => {
     expect(screen.getByTestId('lt-target-price')).toHaveTextContent('$5.20');
     expect(screen.getByTestId('lt-expected-move')).toHaveTextContent('+2.36%');
     expect(screen.getByTestId('lt-hold-zone')).toHaveTextContent(/Hold Zone.*\$4\.88 – \$5\.52/);
-    expect(screen.getByTestId('lt-origin-anchor')).toHaveTextContent(/Forecast from.*\$5\.08.*2026-11-20/);
-    expect(screen.getByTestId('lt-transition-chip')).toHaveTextContent('Prev $4.55 (Bull) → $5.08 (Neu)');
+    expect(screen.getByTestId('lt-origin-anchor')).toHaveTextContent(/Forecast from.*\$5\.08.*Nov 20/);
+    expect(screen.getByTestId('lt-transition-chip')).toHaveTextContent('Nov 18: $4.55 (Bull) → Nov 20: $5.08 (Neu)');
     expect(screen.getByTestId('lt-price-ladder')).toBeVisible();
     expect(screen.getByTestId('lt-ghost-pin')).toBeInTheDocument();
+  });
+
+  it('renders right-to-left ghost trail when a bearish call drops toward its downside target into hold zone', () => {
+    const bearToHoldFixture: LongTermOutlookResponse = {
+      ...OUTLOOK_FIXTURE,
+      default_horizon: '60D',
+      horizons: {
+        ...OUTLOOK_FIXTURE.horizons,
+        '60D': {
+          ...OUTLOOK_FIXTURE.horizons['60D'],
+          reference_price: 5.95,
+          target_price_q50: 5.9,
+          expected_return: -0.0084,
+          expected_return_pct: -0.84,
+          price_q25: 5.58,
+          price_q75: 6.22,
+          stance: 'NEUTRAL',
+          institutional_rating: 'NEUTRAL',
+          signal_active: false,
+          previous: {
+            as_of_date: '2026-11-18',
+            reference_price: 6.4,
+            target_price_q50: 5.9,
+            stance: 'BEARISH',
+            institutional_rating: 'UNDERWEIGHT',
+            signal_active: true,
+          },
+        },
+      },
+    };
+
+    render(<LongTermOutlookPanel data={bearToHoldFixture} />);
+
+    expect(screen.getByTestId('lt-origin-anchor')).toHaveTextContent(/Forecast from.*\$5\.95.*Nov 20/);
+    expect(screen.getByTestId('lt-transition-chip')).toHaveTextContent('Nov 18: $6.40 (Bear) → Nov 20: $5.95 (Neu)');
+    const ghost = screen.getByTestId('lt-ghost-pin') as HTMLElement;
+    const ghostLeft = parseFloat(ghost.style.left);
+    expect(ghostLeft).toBeGreaterThan(70);
   });
 });
 
