@@ -1,4 +1,4 @@
-"""Empirically validated Long-Term Structural Engine v2 (20D / 60D / 120D).
+"""Empirically validated Long-Term Structural Engine v5 (20D / 60D / 120D).
 
 Architecture grounded in 15-year Colab GPU benchmarks + 12-month real-time
 out-of-sample replay (`docs` & benchmark validation):

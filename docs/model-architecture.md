@@ -116,7 +116,7 @@ Implemented in `backend/long_term/` (`features.py`, `model.py`, `backtest.py`, `
 | Horizon | Window | `TabM-Quantile` | `LightGBM` | `RidgeCV` | `Theta` | `gamma` | Key Horizon Signals |
 | --- | :---: | :---: | :---: | :---: | :---: | :---: | --- |
 | **20D (1 Month)** | 4w | `0.50` | `0.20` | `0.30` | `0.00` | `0.0` | `LEADING_20D_CORE` (`EWY/HG`, `SI/HG`, `AUDUSD/HG`, `HG/CLP`, `COMEX–LME arb`) |
-| **60D (1 Quarter)** | 12w | `0.30` | `0.55` | `0.00` | `0.15` | `0.0` | `STRUCTURAL_CORE_FEATURES` (real yield, USD/CNH, LME scarcity/roll yield, COT crowding, `season_sin`) |
+| **60D (1 Quarter)** | 12w | `0.30` | `0.55` | `0.00` | `0.15` | `0.0` | `STRUCTURAL_CORE_FEATURES` (real yield, USD/CNH, LME scarcity/roll yield, COT crowding; `season_sin` moved to `LEADING_20D_POOL_EXTRA` after overfitting audit) |
 | **120D (6 Months)** | 26w | `0.35` | `0.35` | `0.30` | `0.00` | `0.0` | `LEADING_120D_CORE` (live **OECD SDMX CLI** US/CN, Fed liquidity impulse, NFCI, HYG, SMH/EWY) |
 
 - **Model components:** `TabM-Quantile` (`PLR` + rank-1 BatchEnsemble `k=8`, uncentered MADL loss), `LightGBM Quantile` on fold-causal Spearman MRMR (graceful fallback to `HistGradientBoostingRegressor`), `RidgeCV` macro anchor, and damped-trend `Theta` (`phi = 0.85 / 0.90 / 0.92`).

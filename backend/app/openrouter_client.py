@@ -140,24 +140,7 @@ def _api_key_slot(index: int) -> str:
     return "primary" if index == 0 else f"backup-{index}"
 
 
-def _extract_message_text(data: dict[str, Any]) -> str:
-    choices = data.get("choices")
-    if not isinstance(choices, list) or not choices:
-        return ""
-    first = choices[0] if isinstance(choices[0], dict) else {}
-    message = first.get("message") if isinstance(first.get("message"), dict) else {}
-    content = message.get("content")
-    if isinstance(content, str):
-        return content.strip()
-    if isinstance(content, list):
-        parts: list[str] = []
-        for item in content:
-            if isinstance(item, dict) and item.get("type") == "text":
-                text = item.get("text")
-                if isinstance(text, str):
-                    parts.append(text)
-        return "\n".join(parts).strip()
-    return ""
+from .llm_parsing import extract_chat_message_content as _extract_message_text
 
 
 def _candidate_payload(base_payload: dict[str, Any], candidate: str) -> dict[str, Any]:

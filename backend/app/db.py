@@ -238,7 +238,6 @@ def get_engine():
             logger.info("SQLite configured with WAL mode and performance pragmas")
         
         # Log sanitized URL (hide password)
-        import re
         safe_url = re.sub(r'://[^:]+:[^@]+@', '://***:***@', database_url.split('?')[0])
         logger.info(f"Database engine created: {safe_url}")
     
@@ -563,8 +562,8 @@ def _run_migrations(engine):
         except Exception as e:
             try:
                 conn.rollback()
-            except Exception:
-                pass
+            except Exception as rb_exc:
+                logger.debug("Rollback after LME schema check failed: %s", rb_exc)
             logger.debug(f"Migration check for lme_warehouse_data columns: {e}")
 
         # Only a missing snapshot table is tolerated (init_db creates it before

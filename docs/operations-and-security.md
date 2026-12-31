@@ -24,7 +24,14 @@ Copy `env.example` to `backend/.env` for local runs (`docker-compose.yml` also r
 | `IFM_BASE_URL` | No | `https://api.ifm.ai/v1` | IFM OpenAI-compatible base URL |
 | `IFM_TIMEOUT_SECONDS` | No | `75.0` | Request timeout for commentary/dialogue calls |
 | `IFM_REASONING_EFFORT` | No | `low` | Reasoning budget (`low`, `medium`, `high`) |
+| `GEMINI_API_KEY` | No | — | Direct Gemini key for Turkish commentary & batch news translation |
+| `GEMINI_TRANSLATION_MODEL` | No | `gemini-3-flash-preview` | Primary Gemini model for Desk Synthesis / Cuprum TR translation |
+| `GEMINI_NEWS_TRANSLATION_MODEL` | No | `gemini-3.5-flash-lite` | High-throughput batch news translation model |
+| `NEWS_TRANSLATION_ENABLED` | No | `true` | Enable/disable Stage 2.5 batch Turkish news translation |
 | `OPENROUTER_API_KEY` | No | — | Secondary LLM key (sentiment scoring + commentary fallback) |
+| `OPENROUTER_MODEL_TRANSLATION` | No | `google/gemma-4-31b-it:free` | OpenRouter translation fallback model |
+| `CORS_ALLOWED_ORIGINS` | No | `localhost` dev origins | Comma-separated allowed browser origins |
+| `ENVIRONMENT` | No | `development` | Runtime environment (`development` \| `production`) |
 | `OPENROUTER_API_KEY_BACKUP` | No | — | Optional second key tried after HTTP `429`/`402` |
 | `OPENROUTER_MODEL` | No | `nvidia/nemotron-3.5-super-vl:free` | Default OpenRouter model |
 | `OPENROUTER_MODEL_SCORING_FAST` | No | `nvidia/nemotron-3.5-lightning:free` | Fast batch sentiment scoring role |
@@ -107,16 +114,20 @@ LIMIT 10;
 
 ### 5.2 Migrations (`backend/migrations/`)
 
+0. `000_initial_schema.sql` (consolidated from retired `supabase/migrations/`)
 1. `001_add_news_raw_processed.sql`
 2. `002_sentiment_v2.sql`
 3. `003_weekly_tft_market_date.sql`
 4. `004_tft_quality_gate_passed.sql`
 5. `005_long_term_outlook_snapshots.sql`
 6. `006_supabase_security_hardening.sql` — enables RLS on all `public` tables, locks `refresh_daily_sentiments` with immutable `search_path = ''`, revokes PostgREST `anon` / `authenticated` grants, and sets safe `DEFAULT PRIVILEGES` (Terra Rara accesses Postgres exclusively via FastAPI/`arq`).
+7. `007_ai_commentary_translations.sql` — stores localized Turkish Desk Synthesis & Cuprum translations.
+8. `008_macro_series_data.sql` — durable FRED & OECD SDMX macro series table with RLS hardening.
+9. `009_cuprum_date_notes.sql` — persistent cache for on-demand Cuprum historical session notes with RLS hardening.
 
-### 5.3 Core Database Tables (20 ORM Tables)
+### 5.3 Core Database Tables (22 ORM Tables)
 
-`price_bars`, `lme_warehouse_data`, `news_articles`, `news_raw`, `news_processed`, `news_sentiments`, `news_sentiments_v2`, `daily_sentiments`, `daily_sentiments_v2`, `news_embeddings`, `analysis_snapshots`, `tft_prediction_snapshots`, `long_term_outlook_snapshots`, `ai_commentaries`, `model_metadata`, `model_artifacts`, `tft_model_metadata`, `heatmap_cache`, `backtest_reports`, `pipeline_run_metrics`.
+`price_bars`, `lme_warehouse_data`, `macro_series_data`, `news_articles`, `news_raw`, `news_processed`, `news_sentiments`, `news_sentiments_v2`, `daily_sentiments`, `daily_sentiments_v2`, `news_embeddings`, `analysis_snapshots`, `tft_prediction_snapshots`, `long_term_outlook_snapshots`, `ai_commentaries`, `cuprum_date_notes`, `model_metadata`, `model_artifacts`, `tft_model_metadata`, `heatmap_cache`, `backtest_reports`, `pipeline_run_metrics`.
 
 ---
 
@@ -155,9 +166,9 @@ terra-rara/
 │   ├── screener/             # Universe Builder & correlation/lead-lag Feature Screener
 │   ├── backtest/             # Walk-forward & champion/challenger backtesting
 │   ├── pipelines/            # Reproducible news ingestion, dedup, processing & cutoff logic
-│   ├── migrations/           # SQL migrations 001–006 (incl. long-term & RLS hardening)
+│   ├── migrations/           # SQL migrations 000–009 (incl. long-term, macro, cuprum notes & RLS hardening)
 │   ├── config/symbol_sets/   # active.json, champion.json, challenger.json
-│   └── tests/                # 96 pytest files (50 root, 37 deep_learning, 9 screener)
+│   └── tests/                # 102 pytest files (56 root, 37 deep_learning, 9 screener)
 ├── frontend/
 │   ├── src/
 │   │   ├── pages/            # Overview (/dashboard), Models, Validation, System

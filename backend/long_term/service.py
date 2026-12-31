@@ -25,7 +25,7 @@ def generate_long_term_outlook_report(
     lookback_years: int = 15,
     persist_physical_to_db: bool = False,
 ) -> LongTermOutlookResponse:
-    """Compute a complete 20D/60D outlook snapshot and purged walk-forward validation."""
+    """Compute a complete 20D/60D/120D outlook snapshot and purged walk-forward validation."""
     from long_term.backtest import run_purged_walk_forward_suite
     from long_term.features import load_long_term_weekly_panel
     from long_term.model import fit_and_predict_long_term_outlook
@@ -55,7 +55,7 @@ def run_long_term_outlook_stage(
     allow_network: bool = True,
     commit: bool = True,
 ) -> dict[str, Any]:
-    """Fail-open worker entrypoint that computes and persists the 20D/60D snapshot."""
+    """Fail-open worker entrypoint that computes and persists the 20D/60D/120D snapshot."""
     canonical_symbol = canonicalize_instrument_symbol(symbol)
     try:
         response = generate_long_term_outlook_report(

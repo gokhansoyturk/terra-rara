@@ -19,7 +19,7 @@ Before opening a pull request, please review our [Code of Conduct](CODE_OF_CONDU
 ### Prerequisites
 
 - **Python 3.11+** (`py -3` on Windows; CI runs Python 3.11)
-- **Node.js 18+** and `npm`
+- **Node.js 20+** and `npm`
 - **PostgreSQL** (local or Supabase URI) for database-backed runs
 
 ### 1. Fork & Clone

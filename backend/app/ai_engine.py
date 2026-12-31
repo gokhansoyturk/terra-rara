@@ -505,25 +505,7 @@ def _compute_hybrid_score(
     return final_score
 
 
-def _extract_chat_message_content(data: dict[str, Any]) -> str:
-    """Extract text content from OpenRouter chat completion response."""
-    message = data.get("choices", [{}])[0].get("message", {})
-    content = message.get("content", "")
-
-    if isinstance(content, str):
-        return content.strip()
-
-    if isinstance(content, list):
-        text_parts: list[str] = []
-        for item in content:
-            if isinstance(item, dict) and item.get("type") == "text":
-                text = item.get("text")
-                if isinstance(text, str):
-                    text_parts.append(text)
-        return "\n".join(text_parts).strip()
-
-    return ""
-
+from .llm_parsing import extract_chat_message_content as _extract_chat_message_content
 
 def _extract_finish_reason(data: dict[str, Any]) -> str:
     """Extract finish reason from first choice for empty-content diagnostics."""
@@ -573,8 +555,8 @@ def _clean_json_content(content: str) -> str:
                         return _json.dumps(v)
                 # Single object — wrap in array
                 return _json.dumps([obj])
-        except Exception:
-            pass
+        except (ValueError, TypeError):
+            logger.debug("Wrapped JSON object parse failed; falling back to array extraction")
 
     # Preamble text before JSON — find the array
     first = normalized.find("[")
@@ -1207,8 +1189,8 @@ async def _score_subset_with_model_v2(
                     model_name=retry_actual_model_name,
                 )
                 return valid, failed, _metrics(final_unresolved=len(failed)), False
-        except Exception:
-            pass  # Fall through to _repair_json_response_v2
+        except (ValueError, TypeError):
+            logger.debug("Wrapped JSON object parse failed; falling back to array extraction")  # Fall through to _repair_json_response_v2
 
     try:
         repaired = await _repair_json_response_v2(

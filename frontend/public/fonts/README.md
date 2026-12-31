@@ -1,10 +1,8 @@
-# Geist Sans
+# Fonts
 
-Unmodified variable WOFF2 from Vercel's official Geist distribution, tag `v1.7.2`.
+The live product UI self-hosts and preloads variable WOFF2 fonts from this directory (`index.html`):
 
-- Source: https://github.com/vercel/geist-font/blob/v1.7.2/fonts/Geist/webfonts/Geist%5Bwght%5D.woff2
-- Product: https://vercel.com/font
-- License: `Geist-OFL.txt` (SIL Open Font License 1.1, copied from the same tag).
-- Size: 69,760 bytes; upright weights 100–900. The browser synthesizes italics where requested.
+- **Figtree** (`figtree-latin-wght-normal.woff2`, `figtree-latin-ext-wght-normal.woff2`) — UI text, labels, and tabular financial values (`Figtree-OFL.txt`).
+- **Source Serif 4** (`source-serif-4-latin-opsz-normal.woff2`, `source-serif-4-latin-ext-opsz-normal.woff2`) — editorial display headlines (`SourceSerif4-OFL.txt`).
 
-Self-hosted and preloaded by `index.html`; `font-display: swap` retains readable fallback text. No font npm/Next.js dependency. The complete product surface uses Geist Sans, including financial values. This file is a separate font transfer and is not included in the JavaScript/CSS gzip budget totals.
+**Note:** `geist-sans-v1.7.2.woff2` and `Geist-OFL.txt` were moved to `frontend/scripts/assets/` because Geist Sans is used offline only by `scripts/render-brand-assets.mjs` for PNG social card generation and is no longer served to browsers.

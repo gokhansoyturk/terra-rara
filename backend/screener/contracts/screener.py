@@ -5,7 +5,7 @@ Defines the structure of screener results with full validation.
 """
 
 from typing import Optional, Literal
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class ScreenerMeta(BaseModel):
@@ -107,8 +107,7 @@ class ScreenerCandidate(BaseModel):
     # Final decision
     decision: CandidateDecision
     
-    class Config:
-        populate_by_name = True
+    model_config = ConfigDict(populate_by_name=True)
 
 
 class ExcludedCandidate(BaseModel):

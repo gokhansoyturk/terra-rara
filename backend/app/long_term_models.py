@@ -18,7 +18,7 @@ BIGINT_PK_TYPE = BigInteger().with_variant(Integer, "sqlite")
 
 
 class LongTermOutlookSnapshot(Base):
-    """Persisted 20D/60D long-term copper outlook produced by the pipeline worker."""
+    """Persisted 20D/60D/120D long-term copper outlook produced by the pipeline worker."""
 
     __tablename__ = "long_term_outlook_snapshots"
 
@@ -27,7 +27,7 @@ class LongTermOutlookSnapshot(Base):
     as_of_date = Column(String(10), nullable=False, index=True)
     payload_json = Column(JSON, nullable=False)
     validation_json = Column(JSON, nullable=True)
-    model_version = Column(String(80), nullable=False, default="lt_structural_v1")
+    model_version = Column(String(80), nullable=False, default="lt_committee_v5")
     generated_at = Column(DateTime(timezone=True), nullable=False, default=_utcnow, index=True)
     run_id = Column(String(80), nullable=True, index=True)
 

@@ -1,4 +1,4 @@
-"""Snapshot-only FastAPI router for Long-Term Copper Outlook (20D / 60D)."""
+"""Snapshot-only FastAPI router for Long-Term Copper Outlook (20D / 60D / 120D)."""
 
 from __future__ import annotations
 
@@ -134,8 +134,8 @@ def _attach_previous_horizon_states(
                 prev_state = _extract_previous_horizon_state(h_key, h_copy, latest_as_of, prior_rows)
                 if prev_state is not None:
                     h_copy["previous"] = prev_state
-            except Exception:
-                pass
+            except (ValueError, TypeError, KeyError) as exc:
+                logger.debug("Skipping previous transition state for %s: %s", h_key, exc)
         enriched[h_key] = h_copy
     payload["horizons"] = enriched
 
@@ -143,10 +143,10 @@ def _attach_previous_horizon_states(
 @long_term_router.get(
     "/api/outlook/long-term/{symbol}",
     response_model=LongTermOutlookResponse,
-    summary="Get snapshot-only Long-Term Copper Outlook (20D & 60D)",
+    summary="Get snapshot-only Long-Term Copper Outlook (20D / 60D / 120D)",
     description=(
-        "Serves the latest persisted 1-Month (20D) and 1-Quarter (60D) structural "
-        "outlook snapshot from the database. Snapshot-only: never triggers inline "
+        "Serves the latest persisted 1-Month (20D), 1-Quarter (60D), and 6-Month (120D) "
+        "structural outlook snapshot from the database. Snapshot-only: never triggers inline "
         "training or network downloads in an HTTP handler."
     ),
 )

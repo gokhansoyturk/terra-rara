@@ -33,6 +33,7 @@ Interactive Swagger docs: [ifieryarrows-copper-mind.hf.space/api/docs](https://i
 | `GET` | `/api/market-heatmap/context` | Cached news context for a heatmap `category_id` | Query param: `category_id` (`4–64` chars) |
 | `GET` | `/api/history` | 180-day historical price and daily sentiment series | Used by Overview chart |
 | `GET` | `/api/commentary` | Institutional AI market commentary + dynamic **Cuprum** daily dialogue | Multi-tier IFM K2 → OpenRouter → rule fallback |
+| `GET` | `/api/cuprum/explain-date` | Cache-first historical session note for Cuprum Recent Memory | Query params: `date` (`YYYY-MM-DD`), `locale` (`en`\|`tr`), `symbol` (`HG=F`) |
 
 ### News Intelligence & Catalyst Radar
 

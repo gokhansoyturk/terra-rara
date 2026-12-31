@@ -7,9 +7,9 @@ Closes #(issue)
 ## Area
 
 - [ ] Backend API / Worker (`backend/`)
-- [ ] Forecasting / Modeling / Calibration (`backend/deep_learning/`, `backend/long_term/`, `backend/tactical/`)
+- [ ] Forecasting / Modeling / Calibration (`backend/deep_learning/`, `backend/long_term/`, `backend/deep_learning/calibration/`)
 - [ ] Frontend (`frontend/`)
-- [ ] Database / Migrations (`backend/migrations/`, `supabase/`)
+- [ ] Database / Migrations (`backend/migrations/`)
 - [ ] CI/CD / Workflows / Documentation (`.github/`, `docs/`)
 
 ## Verification Checklist

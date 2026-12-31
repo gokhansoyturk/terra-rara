@@ -6,7 +6,7 @@ Defines the structure of universe.json with full validation.
 
 from datetime import date, datetime
 from typing import Optional, Literal
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class LibVersions(BaseModel):
@@ -17,8 +17,7 @@ class LibVersions(BaseModel):
     numpy: str = "not_installed"
     pydantic: str = "not_installed"
     
-    class Config:
-        extra = "allow"
+    model_config = ConfigDict(extra="allow")
 
 
 class UniverseMeta(BaseModel):

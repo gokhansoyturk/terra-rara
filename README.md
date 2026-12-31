@@ -44,7 +44,7 @@ Terra Rara forecasts COMEX copper futures (`HG=F`) **returns** — never raw unn
 | Layer | Engine & Target | Calibration & Key Data | Production Role |
 | --- | --- | --- | --- |
 | **Primary · 5D Tactical** | **3-Seed `TFT-ASRO` + Fail-Open `Chronos-2` (`w=0.25`) + `Tactical 5D v8`** (`target_5d_log_return`) | `sqrt(52)` Newey-West HAC · RSS 7 quantiles (`q02–q98`) · **V2 EWMA-0.94 + HAR-YZ-Rough** stress · **Two-Sided Asymmetric Split CQR** | Weekly trajectory, breakout/scenario levels, stress cones & VSN XAI (`/api/analysis/tft/HG=F`) |
-| **Structural · 20D / 60D / 120D** | **`TabM-Quantile` + `LightGBM` + `RidgeCV / Theta`** (`20D: 0.50/0.20/0.30` · `60D: 0.30/0.55/0.15` · `120D: 0.35/0.35/0.30`) | **Live OECD SDMX CLI** (`2026-11`), PostgreSQL `lme_warehouse_data` (`2011–2026`), CFTC COT, COMEX–LME arb, `season_sin` · Gated Split-CQR | Medium- & long-horizon regime, target zone & invalidation (`/api/outlook/long-term/HG=F`) |
+| **Structural · 20D / 60D / 120D** | **`TabM-Quantile` + `LightGBM` + `RidgeCV / Theta`** (`20D: 0.50/0.20/0.30` · `60D: 0.30/0.55/0.15` · `120D: 0.35/0.35/0.30`) | **Live OECD SDMX CLI** (`2026-11`), PostgreSQL `lme_warehouse_data` (`2011–2026`), CFTC COT, COMEX–LME arb (`season_sin` in `20D` pool) · Gated Split-CQR | Medium- & long-horizon regime, target zone & invalidation (`/api/outlook/long-term/HG=F`) |
 | **Event & Commentary** | **`Catalyst Radar v2`** (0–72h exogenous shocks) + **`IFM K2-Horizon-375B`** / OpenRouter / FinBERT | Intentionally decoupled from 5D neural inputs (`include_news_features=False`); multi-tier fail-open routing | Risk narrative, news intelligence & Cuprum dialogue (`/api/news/catalysts`, `/api/commentary`) |
 | **Legacy · T+1 Read-Only** | **XGBoost Regressor** *(retired from daily cron & Overview UI)* | `sqrt(252)` · archived `analysis_snapshots` compatibility | Preserved read-only at `/api/analysis`; `screener/` & `backtest/` remain active |
 
@@ -91,7 +91,7 @@ Evaluated across **70+ models and 98+ strategy variants**: an 8-fold purged expa
 </p>
 
 - **Honest 5D frontier & `Chronos-3` `NO-GO`:** Both evolution plots use **Higher = Better on both axes** (`DA % × Sharpe`), avoiding `MAE/0`'s bias toward near-zero forecasts. Production pairs `TFT-ASRO + Chronos-2` (`6/8` gates, `DA 54.2%`, `HAC SR +0.351`, `MAE/0 0.9944`, `90% MCS`, `1.33 GB` CPU `VmHWM`) with **`Tactical 5D v8`** (`5-Off ActSh4 +0.629`, `PF 1.54`, `RH40 58.3%`, `Tiny 1.3%`). The 5-offset spread highlights realistic `±0.30` overlap across top variants. **`Chronos-3` (`156M–1.5B`) stayed `NO-GO`** (`CSCV PBO = 0.74`, max `DSR = 0.18`, `3.63–7.82 GB` CPU RAM, `6.1–17.6 min` GHA val, covariate orthogonality erosion, and `cross_learning=True` leakage trap — full audit in [docs/reports/chronos3-covariates-and-decision-utility-audit-20261218.md](docs/reports/chronos3-covariates-and-decision-utility-audit-20261218.md)).
-- **Long-Term `20D / 60D / 120D` zero-leakage gains (`LightGBM 4.7.0`, `mut_diff = 0.0`):** `20D` (`+ COMEX–LME arb`) lifts `DA 57.9% → 58.6%`, `NOSh +0.72 → +0.91`, `PF 1.44 → 1.53`, `Gate 85.6` (`0` warns), and **`17/25 (68.0%)`** non-overlapping slices (`NetSh8 +1.13`, `PF8 2.38`, `MDD8 -12.1%`, `CumRet8 +58.9%`). `60D` (`+ season_sin`, `γ = 0`) lifts `NOSh +0.43 → +0.50` with positive Sharpe across all 12 weekly offsets (`2Y DA 62.5%`, `R² +0.152`, `1Y DA 67.3%`, `R² +0.186`).
+- **Long-Term `20D / 60D / 120D` zero-leakage gains (`LightGBM 4.7.0`, `mut_diff = 0.0`):** `20D` (`+ COMEX–LME arb`) lifts `DA 57.9% → 58.6%`, `NOSh +0.72 → +0.91`, `PF 1.44 → 1.53`, `Gate 85.6` (`0` warns), and **`17/25 (68.0%)`** non-overlapping slices (`NetSh8 +1.13`, `PF8 2.38`, `MDD8 -12.1%`, `CumRet8 +58.9%`). `60D` (`γ = 0`; `season_sin` removed from `60D` core after overfitting audit and kept in the `20D` pool) lifts `NOSh +0.43 → +0.50` with positive Sharpe across all 12 weekly offsets (`2Y DA 62.5%`, `R² +0.152`, `1Y DA 67.3%`, `R² +0.186`).
 - **Live physical & macro resilience:** Persisting `lme_warehouse_data` in PostgreSQL (`2011–2026`, `4,036` weekday rows) and replacing discontinued FRED OECD CLI series (frozen at `2024-01`) with the official **OECD SDMX API** (`2010-01` → `2026-11`) lifted `120D` apples-to-apples **`DA 57.3% → 59.8%`**, **`NOSh +0.09 → +0.49`**, **`PF 3.07 → 3.18`**, and **`Gate 100.0`**.
 
 <details>
@@ -106,7 +106,7 @@ Evaluated across **70+ models and 98+ strategy variants**: an 8-fold purged expa
 | `chronos_3_small_156m_clean` (Dec 2026) | `5D` | `PBO 0.74` | `50.9%` | `+0.198` (`5-Off 4bp`) | `1.77 GB` CPU RAM, `6.13 min` GHA (`def`) | **`NO-GO`**: no gain over `Chronos-2` |
 | `chronos_3_base_cov_phys` (Dec 2026) | `5D` | `PBO 0.74` | `51.7%` | `+0.096` (`5-Off 4bp`) | Eroded orthogonality vs. `TFT-ASRO` | **`NO-GO`**: covariates hurt blend |
 | **`Long-Term 20D v5` (`TabM/LGBM/Ridge`) ★** | `20D` | **`Gate 85.6`** (`0` warn) | **58.6%** | **`+0.907`** (`NOSh`, `PF 1.53`) | `17/25` slices, `RH40 40.0%`, `NetSh8 +1.13` | **Active: COMEX–LME arb + LGBM** |
-| **`Long-Term 60D v5` (`TabM/LGBM/Theta`) ★** | `60D` | `Gate 72.9` (live `78.3`) | `58.5%` | **`+0.495`** (`NOSh`, `PF 1.74`) | All 12 offsets `+` (`2Y R² +0.152`) | **Active: `season_sin`, `γ=0`** |
+| **`Long-Term 60D v5` (`TabM/LGBM/Theta`) ★** | `60D` | `Gate 72.9` (live `78.3`) | `58.5%` | **`+0.495`** (`NOSh`, `PF 1.74`) | All 12 offsets `+` (`2Y R² +0.152`) | **Active: structural core, `γ=0`** |
 | **`Long-Term 120D v5` (Live OECD SDMX) ★** | `120D` | **`Gate 100.0`** | **59.8%** | **`+0.493`** (`NOSh`, `PF 3.18`) | Live `2026-11` OECD CLI (`3/6` slices) | **Active: replaced dead FRED `2024-01`** |
 | `tft_modern_5y_amp` (Standalone) | `5D` | `4/8` | `52.6%` | `+0.280` (`HAC`) | `MAE/0 0.9955`, `49.9%` polarity | Active stabilizer leg inside hybrid |
 | `chronos_2_univariate_zs` (120M ZS) | `5D` | **7/8** (`90% MCS`) | `52.7%` | `+0.199` (`HAC`) | **`1.33 GB` CPU RAM, `0.13 min` GHA** | Active foundation leg inside hybrid |
@@ -143,7 +143,7 @@ Evaluated across **70+ models and 98+ strategy variants**: an 8-fold purged expa
 
 ## Quickstart
 
-**Prerequisites:** Python 3.11+ (`py -3` on Windows), Node.js 18+, PostgreSQL / Supabase URI, optional `IFM_API_KEY` / `OPENROUTER_API_KEY` / `FRED_API_KEY` / `HF_TOKEN`.
+**Prerequisites:** Python 3.11+ (`py -3` on Windows), Node.js 20+, PostgreSQL / Supabase URI, optional `IFM_API_KEY` / `OPENROUTER_API_KEY` / `FRED_API_KEY` / `HF_TOKEN`.
 
 ```bash
 git clone https://github.com/gokhansoyturk/terra-rara.git
@@ -163,10 +163,10 @@ npm install && npm run dev
 
 ```bash
 # Docker Compose alternative (reads root .env for HF_TOKEN)
-docker-compose up --build
+docker compose up --build
 
 # Verification suites
-cd backend && pytest tests/ -v -m "not online"                          # 96 offline test files
+cd backend && pytest tests/ -v -m "not online"                          # 102 offline test files
 cd ../frontend && npm test && npm run lint && npm run build && npm run check:budgets
 ```
 

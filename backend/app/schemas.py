@@ -5,7 +5,7 @@ These schemas define the contract between backend and frontend.
 
 from datetime import datetime
 from typing import Optional, Dict, Any, List
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class Influencer(BaseModel):
@@ -163,8 +163,8 @@ class AnalysisReport(BaseModel):
     snapshot_age_hours: Optional[float] = Field(None, description="Hours since snapshot was generated")
     message: Optional[str] = Field(None, description="Human-readable status message")
 
-    class Config:
-        json_schema_extra = {
+    model_config = ConfigDict(
+        json_schema_extra={
             "example": {
                 "symbol": "HG=F",
                 "current_price": 4.2534,
@@ -189,6 +189,7 @@ class AnalysisReport(BaseModel):
                 "snapshot_age_hours": 2.5
             }
         }
+    )
 
 
 class HistoryDataPoint(BaseModel):
@@ -204,8 +205,8 @@ class HistoryResponse(BaseModel):
     symbol: str = Field(..., description="Trading symbol")
     data: list[HistoryDataPoint] = Field(..., description="Historical data points")
 
-    class Config:
-        json_schema_extra = {
+    model_config = ConfigDict(
+        json_schema_extra={
             "example": {
                 "symbol": "HG=F",
                 "data": [
@@ -214,6 +215,7 @@ class HistoryResponse(BaseModel):
                 ]
             }
         }
+    )
 
 
 class HealthResponse(BaseModel):
@@ -277,8 +279,8 @@ class HealthResponse(BaseModel):
         None, description="Active native compute acceleration backend (rust_pyo3 or native_c_simd)"
     )
 
-    class Config:
-        json_schema_extra = {
+    model_config = ConfigDict(
+        json_schema_extra={
             "example": {
                 "status": "healthy",
                 "db_type": "postgresql",
@@ -291,6 +293,7 @@ class HealthResponse(BaseModel):
                 "last_snapshot_age_seconds": 3600
             }
         }
+    )
 
 
 class ErrorResponse(BaseModel):
@@ -298,13 +301,14 @@ class ErrorResponse(BaseModel):
     detail: str = Field(..., description="Error message")
     error_code: Optional[str] = Field(None, description="Error code for programmatic handling")
 
-    class Config:
-        json_schema_extra = {
+    model_config = ConfigDict(
+        json_schema_extra={
             "example": {
                 "detail": "Model not found. Please run 'make train' first.",
                 "error_code": "MODEL_NOT_FOUND"
             }
         }
+    )
 
 
 class ConsensusSignal(BaseModel):

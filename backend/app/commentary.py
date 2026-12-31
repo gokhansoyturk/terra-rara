@@ -15,6 +15,11 @@ from typing import Any, Optional
 
 from .gemini_client import get_configured_gemini_key
 from .ifm_client import get_configured_ifm_key
+from .llm_parsing import (
+    clean_json_content as _clean_json_content,
+    extract_chat_message_content as _extract_chat_message_content,
+    repair_json_string as _repair_json_string,
+)
 from .openrouter_client import OpenRouterError, create_chat_completion, get_configured_api_keys
 from .sentiment import (
     BEARISH,
@@ -54,24 +59,6 @@ class CommentaryGenerationResult:
         yield self.stance
 
 
-def _extract_chat_message_content(data: dict) -> str:
-    """Extract text content from OpenRouter chat completion response."""
-    message = data.get("choices", [{}])[0].get("message", {})
-    content = message.get("content", "")
-    if isinstance(content, str):
-        return content.strip()
-    if isinstance(content, list):
-        text_parts: list[str] = []
-        for item in content:
-            if isinstance(item, dict) and item.get("type") == "text":
-                text = item.get("text")
-                if isinstance(text, str):
-                    text_parts.append(text)
-        return "\n".join(text_parts).strip()
-    return ""
-
-
-
 _SYSTEM_PROMPT = (
     "You are Cuprum ('Külçe Ruh'), an ancient, sentient copper spirit living inside the financial terminal wires. "
     "You have observed human markets, mines, and smelters across millennia—from the first copper smiths and ancient bronze trade "
@@ -98,15 +85,6 @@ def _human_feature_label(feature: Any) -> str:
     except Exception:  # labels are cosmetic; never fail commentary over them
         pass
     return raw.replace("_", " ")
-
-
-def _repair_json_string(s: str) -> str:
-    """Apply common LLM JSON syntax repairs."""
-    s = re.sub(r',\s*([}\]])', r'\1', s)
-    s = re.sub(r"(?<=[{,\s])'([a-zA-Z0-9_]+)'\s*:", r'"\1":', s)
-    s = re.sub(r'(?<=[{,\s])([a-zA-Z_][a-zA-Z0-9_]*)\s*:', r'"\1":', s)
-    s = s.replace('“', '"').replace('”', '"').replace('’', "'").replace('‘', "'")
-    return s
 
 
 def _extract_fields_regex(text: str) -> dict[str, Any]:
@@ -149,110 +127,6 @@ def _extract_fields_regex(text: str) -> dict[str, Any]:
         data["cuprum_daily"] = cuprum
 
     return data
-
-
-def _clean_json_content(content: str) -> str:
-    """Normalize model text into parseable JSON content."""
-    normalized = content.strip()
-
-    # 1. Strip think/reasoning blocks emitted by reasoning models (e.g. IFM K2-Horizon)
-    for tag in ("</ifm|think>", "</think>", "</thought>", "</reasoning>"):
-        if tag in normalized:
-            normalized = normalized.split(tag, 1)[-1].strip()
-
-    # 2. Extract markdown code block if present
-    fence_match = re.search(r"```(?:json)?\s*([\s\S]*?)\s*```", normalized)
-    if fence_match:
-        fenced = fence_match.group(1).strip()
-        if fenced.startswith("{"):
-            normalized = fenced
-
-    if normalized.startswith("```"):
-        lines = normalized.splitlines()
-        if lines and lines[0].startswith("```"):
-            lines = lines[1:]
-        if lines and lines[-1].strip() == "```":
-            lines = lines[:-1]
-        normalized = "\n".join(lines).strip()
-
-    if normalized.startswith("json"):
-        normalized = normalized[4:].strip()
-
-    # Fast path: already valid JSON
-    try:
-        json.loads(normalized)
-        return normalized
-    except Exception:
-        pass
-
-    decoder = json.JSONDecoder()
-    last_brace = normalized.rfind("}")
-    if last_brace != -1:
-        # Search backwards for candidate '{' followed by a JSON key
-        candidates = [m.start() for m in re.finditer(r'\{', normalized)]
-        for idx in reversed(candidates):
-            if idx >= last_brace:
-                continue
-            chunk = normalized[idx : last_brace + 1]
-            try:
-                parsed = json.loads(chunk)
-                if isinstance(parsed, dict) and any(
-                    k in parsed for k in ("stance", "commentary", "headline", "cuprum_daily")
-                ):
-                    return chunk
-            except Exception:
-                pass
-            try:
-                parsed, end_idx = decoder.raw_decode(normalized, idx)
-                if isinstance(parsed, dict) and any(
-                    k in parsed for k in ("stance", "commentary", "headline", "cuprum_daily")
-                ):
-                    return normalized[idx:end_idx]
-            except Exception:
-                pass
-            try:
-                repaired = _repair_json_string(chunk)
-                parsed = json.loads(repaired)
-                if isinstance(parsed, dict) and any(
-                    k in parsed for k in ("stance", "commentary", "headline", "cuprum_daily")
-                ):
-                    return repaired
-            except Exception:
-                try:
-                    repaired_tail = _repair_json_string(normalized[idx:])
-                    parsed, end_idx = decoder.raw_decode(repaired_tail, 0)
-                    if isinstance(parsed, dict) and any(
-                        k in parsed for k in ("stance", "commentary", "headline", "cuprum_daily")
-                    ):
-                        return repaired_tail[:end_idx]
-                except Exception:
-                    continue
-
-    # Fallback to nearest '{' before "stance"
-    stance_match = re.search(r'["\']?stance["\']?\s*:', normalized, re.IGNORECASE)
-    if stance_match and last_brace != -1:
-        start_idx = normalized.rfind("{", 0, stance_match.start())
-        if start_idx != -1 and last_brace > start_idx:
-            chunk = normalized[start_idx : last_brace + 1]
-            repaired = _repair_json_string(chunk)
-            try:
-                json.loads(repaired)
-                return repaired
-            except Exception:
-                return chunk
-
-    # Fallback to legacy first/last brace logic if candidate search didn't resolve
-    first = normalized.find("{")
-    if first != -1 and last_brace != -1 and last_brace > first:
-        chunk = normalized[first : last_brace + 1]
-        repaired = _repair_json_string(chunk)
-        try:
-            json.loads(repaired)
-            return repaired
-        except Exception:
-            return chunk
-
-    return normalized
 
 
 def _normalize_stance(value: str) -> str:

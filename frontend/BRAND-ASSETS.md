@@ -18,4 +18,4 @@ Landing hero, entry reveal, and Copper Signal keep `primary`; eyebrow marks and 
 
 The “Enter CopperMind” action uses the same mark for its route transition: the page covers to the dark ground, Canvas2D dust converges into the star and orbit, the resolved dashboard stays covered until its initial market requests settle, then the particles disperse to reveal it. Reduced-motion users see a short static-mark handoff.
 
-The app UI uses Geist Sans for the wordmark and keeps the existing site type system.
+The live product UI uses self-hosted **Figtree** (UI/tables) and **Source Serif 4** (editorial display), preloaded by `index.html`. **Geist Sans** (`scripts/assets/geist-sans-v1.7.2.woff2`) is retained offline exclusively for generating static PNG brand/social cards via `scripts/render-brand-assets.mjs`.
