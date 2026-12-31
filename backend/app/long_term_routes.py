@@ -13,6 +13,7 @@ from app import db as app_db
 from app.instruments import canonicalize_instrument_symbol
 from app.long_term_models import LongTermOutlookSnapshot
 from long_term.schemas import LongTermOutlookResponse
+from long_term.service import is_long_term_validation_promotable
 
 logger = logging.getLogger(__name__)
 
@@ -140,6 +141,18 @@ def _attach_previous_horizon_states(
     payload["horizons"] = enriched
 
 
+def _row_passes_quality_gate(row: LongTermOutlookSnapshot) -> bool:
+    """Enforce promotion isolation when selecting persisted serving snapshots."""
+    payload = row.payload_json if isinstance(row.payload_json, dict) else {}
+    if "quality_gate_passed" in payload and payload["quality_gate_passed"] is not True:
+        return False
+    validation = row.validation_json if isinstance(row.validation_json, dict) and row.validation_json else payload.get("validation")
+    return is_long_term_validation_promotable(
+        validation if isinstance(validation, dict) else None,
+        allow_legacy_ungated=True,
+    )
+
+
 @long_term_router.get(
     "/api/outlook/long-term/{symbol}",
     response_model=LongTermOutlookResponse,
@@ -155,17 +168,34 @@ def get_long_term_outlook(symbol: str = "HG=F") -> LongTermOutlookResponse:
     canonical_symbol = canonicalize_instrument_symbol(symbol)
     try:
         with _open_session() as session:
-            recent_rows = (
-                session.query(LongTermOutlookSnapshot)
-                .filter(LongTermOutlookSnapshot.symbol == canonical_symbol)
-                .order_by(
-                    LongTermOutlookSnapshot.generated_at.desc(),
-                    LongTermOutlookSnapshot.id.desc(),
+            # Paginate until we collect enough healthy rows so >25 consecutive failed
+            # snapshots can never mask an older healthy serving snapshot.
+            healthy_rows: list[LongTermOutlookSnapshot] = []
+            offset = 0
+            page_size = 25
+            while len(healthy_rows) < 25:
+                batch = (
+                    session.query(LongTermOutlookSnapshot)
+                    .filter(LongTermOutlookSnapshot.symbol == canonical_symbol)
+                    .order_by(
+                        LongTermOutlookSnapshot.generated_at.desc(),
+                        LongTermOutlookSnapshot.id.desc(),
+                    )
+                    .offset(offset)
+                    .limit(page_size)
+                    .all()
                 )
-                .limit(25)
-                .all()
-            )
-            latest = recent_rows[0] if recent_rows else None
+                if not batch:
+                    break
+                for row in batch:
+                    if isinstance(row.payload_json, dict) and _row_passes_quality_gate(row):
+                        healthy_rows.append(row)
+                        if len(healthy_rows) >= 25:
+                            break
+                if len(batch) < page_size:
+                    break
+                offset += page_size
+            latest = healthy_rows[0] if healthy_rows else None
             if latest is None or not isinstance(latest.payload_json, dict):
                 return _unavailable_response(canonical_symbol)
 
@@ -176,7 +206,7 @@ def get_long_term_outlook(symbol: str = "HG=F") -> LongTermOutlookResponse:
             payload.setdefault("as_of_date", latest.as_of_date)
             payload.setdefault("model_version", latest.model_version)
             payload.setdefault("generated_at", _as_iso_utc(latest.generated_at))
-            _attach_previous_horizon_states(payload, latest.as_of_date, recent_rows[1:])
+            _attach_previous_horizon_states(payload, latest.as_of_date, healthy_rows[1:])
             if isinstance(latest.validation_json, dict) and latest.validation_json:
                 payload["validation"] = latest.validation_json
             elif "validation" not in payload or not isinstance(payload.get("validation"), dict):

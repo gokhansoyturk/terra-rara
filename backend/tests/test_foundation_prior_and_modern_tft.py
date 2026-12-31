@@ -151,9 +151,9 @@ def test_predict_chronos2_forces_cross_learning_false_when_supported():
 
     class _CrossLearningCapablePipe:
         def predict_quantiles(
-            self, *, inputs, prediction_length, quantile_levels, **kwargs
+            self, *, inputs, prediction_length, quantile_levels, cross_learning: bool = True
         ):
-            received_kwargs.append(dict(kwargs))
+            received_kwargs.append({"cross_learning": cross_learning})
             out_list = [
                 torch.tensor(
                     np.tile(series[-1].item() * np.linspace(0.97, 1.03, 9), (prediction_length, 1)),
@@ -586,8 +586,9 @@ def test_predict_chronos2_cross_window_perturbation_mutant_guard():
         def __init__(self, *, respect_flag: bool = True) -> None:
             self.respect_flag = respect_flag
 
-        def predict_quantiles(self, *, inputs, prediction_length, quantile_levels, **predict_kwargs):
-            cross_learning = predict_kwargs.get("cross_learning", True)
+        def predict_quantiles(
+            self, *, inputs, prediction_length, quantile_levels, cross_learning: bool = True
+        ):
             if not self.respect_flag:
                 cross_learning = True
             batch_mean = float(np.mean([float(s[-1].item()) for s in inputs]))

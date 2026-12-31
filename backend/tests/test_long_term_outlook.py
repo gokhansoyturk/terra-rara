@@ -424,18 +424,56 @@ def test_api_router_snapshot_only_and_unavailable_state(monkeypatch):
             bundle, validation=validation, symbol="HG=F", params=fast_params
         )
 
+        promoted_validation = {
+            k: {
+                **v.model_dump(mode="json"),
+                "quality_gate_passed": True,
+                "quality_gate_reasons": [],
+            }
+            for k, v in payload.validation.items()
+        }
+        promoted_payload = {
+            **payload.model_dump(mode="json"),
+            "quality_gate_passed": True,
+            "validation": promoted_validation,
+        }
+        unhealthy_validation = {
+            k: {
+                **v,
+                "quality_gate_passed": k != "60D",
+                "quality_gate_reasons": ["synthetic_60d_fail"] if k == "60D" else [],
+            }
+            for k, v in promoted_validation.items()
+        }
+        unhealthy_payload = {
+            **promoted_payload,
+            "as_of_date": "2026-11-27",
+            "quality_gate_passed": False,
+            "validation": unhealthy_validation,
+        }
+        base_gen = datetime.now(timezone.utc)
         with Session() as session:
             session.add(
                 LongTermOutlookSnapshot(
                     symbol="HG=F",
                     as_of_date=payload.as_of_date or "2026-11-20",
-                    payload_json=payload.model_dump(mode="json"),
-                    validation_json={
-                        k: v.model_dump(mode="json") for k, v in payload.validation.items()
-                    },
+                    payload_json=promoted_payload,
+                    validation_json=promoted_validation,
                     model_version="lt_structural_v1",
-                    generated_at=datetime.now(timezone.utc),
+                    generated_at=base_gen,
                     run_id="api-test-run",
+                )
+            )
+            # Newer snapshot whose primary 60D horizon failed quality gate must NOT mask the healthy row.
+            session.add(
+                LongTermOutlookSnapshot(
+                    symbol="HG=F",
+                    as_of_date="2026-11-27",
+                    payload_json=unhealthy_payload,
+                    validation_json=unhealthy_validation,
+                    model_version="lt_structural_v1",
+                    generated_at=base_gen + timedelta(minutes=5),
+                    run_id="api-test-run-unhealthy",
                 )
             )
             session.commit()
@@ -454,6 +492,7 @@ def test_api_router_snapshot_only_and_unavailable_state(monkeypatch):
         assert body["status"] == "ok"
         assert body["source"] == "snapshot"
         assert body["symbol"] == "HG=F"
+        assert body["as_of_date"] == (payload.as_of_date or "2026-11-20")
         assert set(body["horizons"].keys()) == {"20D", "60D", "120D"}
         assert set(body["validation"].keys()) == {"20D", "60D", "120D"}
         assert body["macro_scorecard"]["composite_stance"] in {"BULLISH", "NEUTRAL", "BEARISH"}

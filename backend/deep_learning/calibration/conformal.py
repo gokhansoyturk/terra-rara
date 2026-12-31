@@ -191,11 +191,18 @@ def _blend_studentt_prior_quantiles(
         return q_arr
 
     vol_clean = np.where(np.isfinite(vol) & (vol > 1e-12), vol, np.nan)
-    valid_v = vol_clean[np.isfinite(vol_clean)]
-    if valid_v.size == 0:
+    if not np.isfinite(vol_clean).any():
         return q_arr
-    fill_v = float(np.median(valid_v))
-    vol5 = np.maximum(np.where(np.isfinite(vol_clean), vol_clean, fill_v), 1e-4) * math.sqrt(float(max(horizon, 1)))
+    # Strictly causal expanding median fill (never use full-array future median).
+    causal_fill = (
+        pd.Series(vol_clean, dtype=np.float64)
+        .expanding(min_periods=1)
+        .median()
+        .ffill()
+        .fillna(0.012)
+        .to_numpy(dtype=np.float64)
+    )
+    vol5 = np.maximum(np.where(np.isfinite(vol_clean), vol_clean, causal_fill), 1e-4) * math.sqrt(float(max(horizon, 1)))
 
     df = max(float(student_t_df), 3.2)
     t_scale = math.sqrt((df - 2.0) / df)

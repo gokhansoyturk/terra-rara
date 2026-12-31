@@ -55,7 +55,7 @@ def _seed_snapshot_and_price(Session, *, snapshot_date: str, price_date: str) ->
         session.add(
             PriceBar(
                 symbol="HG=F",
-                date=datetime.fromisoformat(f"{price_date}T04:00:00+00:00"),
+                date=datetime.fromisoformat(f"{price_date}T12:00:00+00:00"),
                 close=6.0,
             )
         )

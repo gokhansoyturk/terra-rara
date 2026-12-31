@@ -1201,15 +1201,15 @@ def _winkler_score(y, lo, hi, alpha: float) -> float:
     return float(np.mean(width + pen_lo + pen_hi))
 
 
-def _fz0_score(y, q_alpha, es_alpha, alpha: float = 0.10) -> float:
-    import numpy as np
+def _fz0_score(y, q_alpha, es_alpha, alpha: float = 0.10, min_es_abs: float = 1e-3) -> float | None:
+    """Patton-Ziegel-Chen (2019) strictly proper FZ0 loss (lower is better).
 
-    hit = (y <= q_alpha).astype(np.float64)
-    es = np.minimum(es_alpha, -1e-4)
-    term1 = (hit * (q_alpha - y)) / (alpha * (-es))
-    term2 = (q_alpha - es) / (-es)
-    term3 = np.log(-es) - 1.0
-    return float(-np.mean(term1 - term2 - term3))
+    Delegates directly to ``app.eval_metrics.fz0_loss`` with strict domain filtering
+    (``es_alpha < -min_es_abs``); never clamps invalid/non-negative ES to ``-1e-4``.
+    """
+    from app.eval_metrics import fz0_loss
+
+    return fz0_loss(y, q_alpha, es_alpha, alpha=float(alpha), min_es_abs=float(min_es_abs))
 
 
 def _portfolio_stats(noov_actual, weights, bps_cost: float) -> dict:
@@ -1384,7 +1384,20 @@ def aggregate_shards(shard_payloads: list[dict], output_path: Path) -> dict:
     pi96_cov = float(np.mean(hits96_all))
     w80 = _winkler_score(y_all, q10_all, q90_all, alpha=0.20)
     crps_sk = float(crps_skill(y_all, wq_all, emp_q_all, q_levels))
-    es10 = 0.5 * (q02_all + q10_all)
+    # Compute ES_0.10 including the extreme [0, 0.02] tail via parametric Student-t/Gaussian
+    # ratio matched to the observed q02..q10 tail slope (avoids ~5% understatement from 0.5*(q02+q10)).
+    from scipy import stats as _sp_stats
+
+    _df_tail = 5.5
+    _z02 = float(_sp_stats.t.ppf(0.02, df=_df_tail))
+    _z10 = float(_sp_stats.t.ppf(0.10, df=_df_tail))
+    _es02_mult = float(
+        (_sp_stats.t.pdf(_z02, df=_df_tail) / 0.02)
+        * ((_df_tail + _z02 * _z02) / (_df_tail - 1.0))
+    )
+    _tail_scale = np.maximum((q10_all - q02_all) / max(_z10 - _z02, 1e-6), 0.0)
+    _es02_all = np.minimum(q02_all - _tail_scale * max(_es02_mult - abs(_z02), 0.0), q02_all)
+    es10 = 0.2 * _es02_all + 0.8 * (0.5 * (q02_all + q10_all))
     fz0 = _fz0_score(y_all, q10_all, es10, alpha=0.10)
     cc_p_noov = _christoffersen_cc_pvalue(hits80_all[::5], alpha_cov=0.80)
     frtb_breaches_98 = int(np.sum(y_noov < q02_all[::5]))
@@ -1457,7 +1470,7 @@ def aggregate_shards(shard_payloads: list[dict], output_path: Path) -> dict:
             "winkler_80": round(w80, 5),
             "pi96_coverage": round(pi96_cov, 4),
             "crps_skill": round(crps_sk, 4),
-            "fz0_score": round(fz0, 4),
+            "fz0_score": round(fz0, 4) if fz0 is not None else None,
             "cc_p_noov": round(cc_p_noov, 4),
             "frtb_98_breaches_400": frtb_breaches_98,
             "frtb_zone": frtb_zone,

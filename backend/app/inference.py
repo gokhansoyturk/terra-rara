@@ -131,7 +131,7 @@ _YFINANCE_CRUMB_CIRCUIT = YFinanceCrumbCircuitBreaker(
 )
 
 
-def _extract_yfinance_live_price(ticker: object) -> Optional[float]:
+def _extract_yfinance_live_price(ticker: object, symbol: Optional[str] = None) -> Optional[float]:
     """Extract live price from yfinance Ticker, falling back to chart endpoints on 401/crumb errors."""
     global _YFINANCE_INFO_BLOCKED_UNTIL
     import time
@@ -183,7 +183,9 @@ def _extract_yfinance_live_price(ticker: object) -> Optional[float]:
         if callable(history_fn):
             hist = history_fn(period="5d")
             if isinstance(hist, pd.DataFrame) and not hist.empty and "Close" in hist.columns:
-                closes = pd.to_numeric(hist["Close"], errors="coerce").dropna()
+                from app.price_utils import filter_weekday_index
+                hist_wd = filter_weekday_index(hist, symbol)
+                closes = pd.to_numeric(hist_wd["Close"], errors="coerce").dropna()
                 if not closes.empty:
                     valid = finite_positive_price(float(closes.iloc[-1]))
                     if valid is not None:
@@ -227,7 +229,7 @@ def get_current_price(session: Session, symbol: str) -> Optional[float]:
     if not is_spot_xcuusd:
         try:
             ticker = yf.Ticker(symbol)
-            live_price = _extract_yfinance_live_price(ticker)
+            live_price = _extract_yfinance_live_price(ticker, symbol=symbol)
 
             if finite_positive_price(live_price) is not None:
                 logger.info(f"Using yfinance price for {symbol}: ${live_price:.4f}")
@@ -337,12 +339,14 @@ def get_data_quality_stats(
         PriceBar.symbol == symbol,
         PriceBar.date >= cutoff
     ).order_by(PriceBar.date.asc()).all()
-    from app.price_utils import finite_positive_price
+    from app.price_utils import exchange_local_date, finite_positive_price, is_weekend_bar
 
     valid_days = {
-        (row.date.strftime("%Y-%m-%d") if hasattr(row.date, "strftime") else str(row.date)[:10])
+        local_day.isoformat()
         for row in price_rows
         if finite_positive_price(row.close) is not None
+        and not is_weekend_bar(row.date, symbol)
+        and (local_day := exchange_local_date(row.date, symbol)) is not None
     }
     actual_bars = len(valid_days)
     
@@ -382,18 +386,18 @@ def calculate_confidence_band(
         PriceBar.date >= cutoff
     ).order_by(PriceBar.date.asc()).all()
     
+    from app.price_utils import exchange_local_date, is_weekend_bar
+
     deduped_closes: dict[str, float] = {}
     for row in prices:
         bar_dt, raw_close = row[0], row[1]
         valid = finite_positive_price(raw_close)
-        if valid is None:
+        if valid is None or is_weekend_bar(bar_dt, symbol):
             continue
-        date_str = (
-            bar_dt.strftime("%Y-%m-%d")
-            if hasattr(bar_dt, "strftime")
-            else str(bar_dt)[:10]
-        )
-        deduped_closes[date_str] = valid
+        local_day = exchange_local_date(bar_dt, symbol)
+        if local_day is None:
+            continue
+        deduped_closes[local_day.isoformat()] = valid
     closes = list(deduped_closes.values())
     if len(closes) < 10:
         return predicted_price * 0.95, predicted_price * 1.05

@@ -195,27 +195,66 @@ def predict_chronos2_weekly_log_quantiles(
 
     out = np.full((n_req, 7), np.nan, dtype=np.float64)
     try:
-        # Guard against batch-level cross-learning lookahead leakage across sliding
-        # chronological windows (Chronos-3 flipped cross_learning default to True).
+        # Fail-closed guard against batch-level cross-learning lookahead leakage across
+        # sliding chronological windows (Chronos-3 flipped cross_learning default to True).
+        # Multi-window batching is allowed ONLY when `cross_learning` is an explicit parameter.
+        # **kwargs wrappers (which may ignore unknown args or default cross_learning=True) and
+        # uninspectable callables ALWAYS fail closed to batch_size=1.
         predict_kwargs: dict[str, Any] = {}
+        has_explicit_cross_learning = False
+        has_var_kwarg = False
         try:
             sig = inspect.signature(pipe.predict_quantiles)
-            if "cross_learning" in sig.parameters or any(
+            has_explicit_cross_learning = "cross_learning" in sig.parameters
+            has_var_kwarg = any(
                 p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
-            ):
-                predict_kwargs["cross_learning"] = False
+            )
+            if not has_explicit_cross_learning and has_var_kwarg:
+                predict_fn = getattr(pipe, "predict", None)
+                if callable(predict_fn):
+                    try:
+                        pred_sig = inspect.signature(predict_fn)
+                        has_explicit_cross_learning = "cross_learning" in pred_sig.parameters
+                    except (TypeError, ValueError):
+                        pass
         except (TypeError, ValueError):
             pass
 
+        if has_explicit_cross_learning:
+            predict_kwargs["cross_learning"] = False
+            effective_bs = bs
+        elif has_var_kwarg:
+            predict_kwargs["cross_learning"] = False
+            effective_bs = 1
+        else:
+            effective_bs = 1
+
         q9_batches: list[np.ndarray] = []
-        for b in range(0, len(contexts), bs):
-            batch_ctx = contexts[b : b + bs]
-            q_out, _ = pipe.predict_quantiles(
-                inputs=batch_ctx,
-                prediction_length=h,
-                quantile_levels=q_levels,
-                **predict_kwargs,
-            )
+        idx_cursor = 0
+        while idx_cursor < len(contexts):
+            batch_ctx = contexts[idx_cursor : idx_cursor + effective_bs]
+            try:
+                q_out, _ = pipe.predict_quantiles(
+                    inputs=batch_ctx,
+                    prediction_length=h,
+                    quantile_levels=q_levels,
+                    **predict_kwargs,
+                )
+            except TypeError as exc:
+                if (
+                    predict_kwargs.get("cross_learning") is False
+                    and not has_explicit_cross_learning
+                    and "cross_learning" in str(exc)
+                ):
+                    logger.warning(
+                        "predict_quantiles rejected cross_learning=False (%s); keeping batch_size=1",
+                        exc,
+                    )
+                    predict_kwargs.pop("cross_learning", None)
+                    effective_bs = 1
+                    continue
+                raise
+            idx_cursor += effective_bs
             if isinstance(q_out, list):
                 arr = np.stack(
                     [

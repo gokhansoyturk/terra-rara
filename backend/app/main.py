@@ -332,19 +332,18 @@ def get_history(
             PriceBar.date >= start_date
         ).order_by(PriceBar.date.asc()).all()
         
-        from app.price_utils import finite_positive_price
+        from app.price_utils import exchange_local_date, finite_positive_price, is_weekend_bar
 
-        # Deduplicate same-calendar-day bars keeping the latest timestamp per day.
+        # Deduplicate same exchange-local trading day bars (filtering weekend ghost bars).
         deduped_prices: dict[str, float] = {}
         for row in raw_prices:
             close_val = finite_positive_price(row.close)
-            if close_val is None:
+            if close_val is None or is_weekend_bar(row.date, symbol):
                 continue
-            date_str = (
-                row.date.strftime("%Y-%m-%d")
-                if hasattr(row.date, "strftime")
-                else str(row.date)[:10]
-            )
+            local_day = exchange_local_date(row.date, symbol)
+            if local_day is None:
+                continue
+            date_str = local_day.isoformat()
             deduped_prices[date_str] = close_val
 
         if not deduped_prices:
@@ -1340,6 +1339,7 @@ _TFT_CACHE_TTL_S = 300  # 5 minutes
 def _latest_price_bar_date(session, symbol: str) -> Optional[date]:
     """Return the latest valid weekday market bar date for a forecast symbol."""
     import math
+    from app.price_utils import exchange_local_date
 
     query = (
         session.query(PriceBar)
@@ -1358,9 +1358,8 @@ def _latest_price_bar_date(session, symbol: str) -> Optional[date]:
             continue
         if not math.isfinite(close_val) or close_val <= 0.0:
             continue
-        value = bar.date
-        bar_date = value.date() if isinstance(value, datetime) else value
-        if isinstance(bar_date, date) and bar_date.weekday() < 5:
+        bar_date = exchange_local_date(bar.date, symbol)
+        if bar_date is not None and bar_date.weekday() < 5:
             return bar_date
     return None
 
@@ -2453,9 +2452,14 @@ def get_sentiment_summary(
     _label = classify_sentiment
 
     with SessionLocal() as session:
+        from pipelines.market_calendar import assign_market_date, market_close_utc
+
         now = datetime.now(timezone.utc)
         window_start = now - timedelta(days=days)
-        window_end = now + timedelta(days=3)
+        # DailySentimentV2.date is midnight UTC on the article's market_date; post-13:00 ET and
+        # weekend articles roll forward to assign_market_date(now). Anchor upper bound strictly
+        # to market_close_utc(assign_market_date(now)) with NO +12h overshoot into day t+1.
+        daily_window_end = market_close_utc(assign_market_date(now))
 
         # ---- 1) Preferred source: DailySentimentV2 (commodity-aware) ----
         v2_rows = (
@@ -2467,7 +2471,7 @@ def get_sentiment_summary(
             )
             .filter(
                 DailySentimentV2.date >= window_start,
-                DailySentimentV2.date <= window_end,
+                DailySentimentV2.date <= daily_window_end,
             )
             .order_by(DailySentimentV2.date.asc())
             .all()
@@ -2488,7 +2492,7 @@ def get_sentiment_summary(
             .join(NewsRaw, NewsRaw.id == NewsProcessed.raw_id)
             .filter(
                 NewsRaw.published_at >= window_start,
-                NewsRaw.published_at <= window_end,
+                NewsRaw.published_at <= now,
                 NewsProcessed.duplicate_of_id.is_(None),
                 NewsSentimentV2.horizon_days == max(1, int(get_settings().sentiment_horizon_days)),
                 or_(
@@ -2519,9 +2523,10 @@ def get_sentiment_summary(
             avg_confidence = float(component_rows.avg_conf or 0.0)
             source = SentimentSummarySource.ROLLING_V2.value
         else:
-            # Last-ditch fallback: legacy DailySentiment
+            # Last-ditch fallback: legacy DailySentiment (bounded <= now to prevent future leak)
             legacy = (
                 session.query(DailySentiment)
+                .filter(DailySentiment.date <= now)
                 .order_by(DailySentiment.date.desc())
                 .first()
             )
@@ -2542,7 +2547,7 @@ def get_sentiment_summary(
         # ---- 5) Recent articles (hybrid: raw news + processed + V2 score) ----
         recent_q = (
             _news_projection_query(session)
-            .filter(NewsRaw.published_at >= window_start)
+            .filter(NewsRaw.published_at >= window_start, NewsRaw.published_at <= now)
             .order_by(desc(NewsRaw.published_at))
             .limit(recent_limit)
             .all()
@@ -2571,14 +2576,14 @@ def get_sentiment_summary(
             func.count(NewsRaw.id).label("n_total"),
         ).filter(
             NewsRaw.published_at >= (now - timedelta(hours=24)),
-            NewsRaw.published_at <= window_end,
+            NewsRaw.published_at <= now,
         ).one()
 
         window_freshness_q = session.query(
             func.count(NewsRaw.id).label("n_total"),
         ).filter(
             NewsRaw.published_at >= window_start,
-            NewsRaw.published_at <= window_end,
+            NewsRaw.published_at <= now,
         ).one()
 
         newest = freshness_q.newest
@@ -2890,6 +2895,7 @@ def get_news_feed(
 
         q = _news_projection_query(session).filter(
             NewsRaw.published_at >= cutoff,
+            NewsRaw.published_at <= stable_as_of,
             NewsRaw.fetched_at <= stable_as_of,
         )
 
@@ -3026,6 +3032,7 @@ def get_news_stats(
             .filter(
                 NewsProcessed.duplicate_of_id.is_(None),
                 NewsRaw.published_at >= cutoff,
+                NewsRaw.published_at <= now,
             )
         )
 

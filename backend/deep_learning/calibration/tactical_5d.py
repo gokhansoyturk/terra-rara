@@ -283,18 +283,13 @@ def build_tactical_5d_features(
     rsv_asym_5 = ((d5 - u5) / (d5 + u5 + 1e-8)).fillna(0.0)
     rsv_asym_20 = ((d20 - u20) / (d20 + u20 + 1e-8)).fillna(0.0)
 
-    if (
-        close_s is not None
-        and high_s is not None
-        and low_s is not None
-        and int(((high_s > low_s) & (close_s > 0.0)).sum()) >= max(5, int(0.15 * n))
-    ):
+    if close_s is not None and high_s is not None and low_s is not None:
         c = close_s.where(close_s > 0.0, np.nan).ffill()
         o = open_s.where(open_s > 0.0, c).fillna(c) if open_s is not None else c
         h = np.maximum(high_s.where(high_s > 0.0, c).fillna(c), np.maximum(o, c))
         l = np.minimum(low_s.where(low_s > 0.0, c).fillna(c), np.minimum(o, c))
         valid_hl = (h > l) & (l > 0.0)
-        log_hl = np.log(h / l).where(valid_hl, 0.0).fillna(0.0)
+        log_hl = np.log(h / l).where(valid_hl, np.nan)
         intraday_hl_5d = log_hl.rolling(5, min_periods=2).mean().ffill().fillna(rv5_s)
     else:
         intraday_hl_5d = rv5_s

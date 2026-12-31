@@ -1313,12 +1313,12 @@ class TFTPredictor:
     def _latest_weekday_price_bar(session, symbol: str):
         """Return latest finite positive weekday PriceBar (filtering weekend ghost bars)."""
         from app.models import PriceBar
-        from app.price_utils import finite_positive_price, latest_finite_price_bar
+        from app.price_utils import finite_positive_price, is_weekend_bar, latest_finite_price_bar
 
         latest_bar = latest_finite_price_bar(session, symbol)
         if latest_bar is not None and latest_bar.date is not None:
             try:
-                if latest_bar.date.weekday() < 5 and finite_positive_price(latest_bar.close) is not None:
+                if not is_weekend_bar(latest_bar.date, symbol) and finite_positive_price(latest_bar.close) is not None:
                     return latest_bar
             except Exception:
                 pass
@@ -1334,7 +1334,7 @@ class TFTPredictor:
             if bar.date is None:
                 continue
             try:
-                if bar.date.weekday() < 5 and finite_positive_price(bar.close) is not None:
+                if not is_weekend_bar(bar.date, symbol) and finite_positive_price(bar.close) is not None:
                     return bar
             except Exception:
                 continue

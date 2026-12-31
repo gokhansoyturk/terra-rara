@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import logging
 import os
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Optional, Sequence
 
 import numpy as np
@@ -44,6 +44,13 @@ PROXY_LME_FEATURES: tuple[str, ...] = (
     "proxy_vol_price_interaction",
     "proxy_momentum_spread",
 )
+
+
+def _lme_local_date(ts) -> Optional[date]:
+    """Resolve LME exchange-local trading date (Europe/London) without UTC-midnight drift."""
+    from app.price_utils import exchange_local_date
+
+    return exchange_local_date(ts, "LME.L")
 
 
 def load_lme_from_db(
@@ -89,8 +96,11 @@ def load_lme_from_db(
                 "cancelled_ratio",
             ],
         )
-        df["date"] = pd.to_datetime(df["date"], utc=True).dt.tz_localize(None).dt.normalize()
-        df = df.dropna(subset=["date"]).drop_duplicates(subset=["date"], keep="last")
+        df["date"] = [_lme_local_date(ts) for ts in df["date"]]
+        df = df.dropna(subset=["date"])
+        df = df.loc[df["date"].map(lambda d: d.weekday() < 5)]
+        df["date"] = pd.DatetimeIndex([pd.Timestamp(d) for d in df["date"]])
+        df = df.drop_duplicates(subset=["date"], keep="last")
         df = df.set_index("date").sort_index()
         numeric_cols = [
             "total_stock_tonnes",
@@ -160,14 +170,16 @@ def upsert_lme_warehouse_data(session, lme_df: pd.DataFrame) -> int:
         from app.models import LMEWarehouseData
 
         existing = {
-            pd.Timestamp(row[0]).tz_localize(None).normalize()
+            d
             for row in session.query(LMEWarehouseData.date).all()
             if row[0] is not None
+            for d in (_lme_local_date(row[0]),)
+            if d is not None
         }
         added = 0
         for dt_idx, row in lme_df.iterrows():
-            dt_norm = pd.Timestamp(dt_idx).tz_localize(None).normalize()
-            if dt_norm in existing:
+            d = _lme_local_date(dt_idx)
+            if d is None or d.weekday() >= 5 or d in existing:
                 continue
             stock = pd.to_numeric(row.get("total_stock_tonnes"), errors="coerce")
             if pd.isna(stock) or float(stock) <= 0.0:
@@ -177,14 +189,14 @@ def upsert_lme_warehouse_data(session, lme_df: pd.DataFrame) -> int:
             cr = pd.to_numeric(row.get("cancelled_ratio"), errors="coerce")
             session.add(
                 LMEWarehouseData(
-                    date=dt_norm.to_pydatetime().replace(tzinfo=timezone.utc),
+                    date=datetime(d.year, d.month, d.day, tzinfo=timezone.utc),
                     total_stock_tonnes=float(stock),
                     cancelled_warrants_tonnes=float(cw) if pd.notna(cw) else None,
                     on_warrant_tonnes=float(ow) if pd.notna(ow) else None,
                     cancelled_ratio=float(cr) if pd.notna(cr) else None,
                 )
             )
-            existing.add(dt_norm)
+            existing.add(d)
             added += 1
         if added:
             session.flush()
@@ -235,22 +247,37 @@ def compute_lme_features(
     lme_data: pd.DataFrame,
     windows: Sequence[int] = (1, 5, 10, 20),
     depletion_window: int = 20,
+    lag_days: int = 1,
 ) -> pd.DataFrame:
     """
-    Derive physical-market features from raw LME warehouse data.
+    Derive strictly causal physical-market features from raw LME warehouse data.
 
-    Features:
-    - lme_stock_total           : raw stock level (normalised)
-    - lme_stock_change_{w}d     : w-day stock change (tonnes)
-    - lme_stock_pct_change_{w}d : w-day % change
-    - lme_cancelled_ratio       : ratio of cancelled warrants
-    - lme_cancelled_ratio_ma5   : 5-day MA of cancelled ratio
-    - lme_depletion_rate        : avg daily stock loss over window
-    - lme_stock_zscore          : 60-day Z-score of stock levels
+    Resolves Europe/London exchange-local dates normalized to midnight, deduplicates, drops weekend
+    ghost bars (dayofweek >= 5), sorts ascending, and applies a non-negative
+    ``lag_days`` publication-lag shift (default 1 business day, matching LME T+1
+    London release schedule).
     """
-    features = pd.DataFrame(index=lme_data.index)
+    if lag_days < 0:
+        raise ValueError(f"lag_days must be non-negative (got {lag_days})")
+    if lme_data is None or lme_data.empty:
+        return pd.DataFrame(index=getattr(lme_data, "index", None))
 
-    stock = lme_data.get("total_stock_tonnes")
+    clean = lme_data.copy()
+    local_dates = [_lme_local_date(ts) for ts in clean.index]
+    valid_pos = [
+        i for i, d in enumerate(local_dates) if d is not None and d.weekday() < 5
+    ]
+    if not valid_pos:
+        return pd.DataFrame(index=pd.DatetimeIndex([]))
+    clean = clean.iloc[valid_pos]
+    clean.index = pd.DatetimeIndex([pd.Timestamp(local_dates[i]) for i in valid_pos])
+    clean = clean[~clean.index.duplicated(keep="last")].sort_index()
+    if clean.empty:
+        return pd.DataFrame(index=clean.index)
+
+    features = pd.DataFrame(index=clean.index)
+
+    stock = clean.get("total_stock_tonnes")
     if stock is None:
         return features
 
@@ -268,13 +295,16 @@ def compute_lme_features(
 
     features["lme_depletion_rate"] = stock.diff(depletion_window) / depletion_window
 
-    cancelled = lme_data.get("cancelled_ratio")
+    cancelled = clean.get("cancelled_ratio")
     if cancelled is not None:
         features["lme_cancelled_ratio"] = cancelled
         features["lme_cancelled_ratio_ma5"] = cancelled.rolling(5, min_periods=1).mean()
         cr_mean = cancelled.rolling(30, min_periods=5).mean()
         cr_std = cancelled.rolling(30, min_periods=5).std().replace(0, np.nan)
         features["lme_cancelled_ratio_zscore"] = (cancelled - cr_mean) / cr_std
+
+    if lag_days > 0:
+        features = features.shift(int(lag_days))
 
     return features
 
@@ -332,9 +362,10 @@ def persist_lme_data(lme_df: pd.DataFrame) -> int:
     count = 0
     with SessionLocal() as session:
         for date_idx, row in lme_df.iterrows():
-            date_val = pd.Timestamp(date_idx)
-            if date_val.tzinfo is None:
-                date_val = date_val.tz_localize("UTC")
+            d = _lme_local_date(date_idx)
+            if d is None or d.weekday() >= 5:
+                continue
+            date_val = datetime(d.year, d.month, d.day, tzinfo=timezone.utc)
 
             existing = session.query(LMEWarehouseData).filter(
                 LMEWarehouseData.date == date_val

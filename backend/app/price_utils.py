@@ -27,6 +27,8 @@ _SUFFIX_TIMEZONES: tuple[tuple[str, str], ...] = (
     (".CN", "America/Toronto"),
     (".NE", "America/Toronto"),
     (".AX", "Australia/Sydney"),
+    (".WA", "Europe/Warsaw"),
+    (".ST", "Europe/Stockholm"),
     (".SS", "Asia/Shanghai"),
     (".SZ", "Asia/Shanghai"),
     (".KS", "Asia/Seoul"),
@@ -131,6 +133,18 @@ def is_weekend_bar(ts: Any, symbol: Optional[str] = None) -> bool:
     """Return True if ``ts`` resolves to Sat/Sun on the symbol's exchange calendar."""
     local_day = exchange_local_date(ts, symbol)
     return local_day is None or local_day.weekday() >= 5
+
+
+def filter_weekday_index(obj: pd.DataFrame | pd.Series, symbol: Optional[str] = None):
+    """Return a copy/slice retaining only weekday bars on the symbol's exchange calendar."""
+    if obj is None or obj.empty:
+        return obj
+    mask = np.fromiter(
+        (not is_weekend_bar(ts, symbol) for ts in obj.index),
+        dtype=bool,
+        count=len(obj.index),
+    )
+    return obj.loc[mask]
 
 
 def sanitize_close_spikes(

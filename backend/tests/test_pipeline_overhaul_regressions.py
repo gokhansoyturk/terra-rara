@@ -1259,11 +1259,11 @@ def test_get_history_and_inference_deduplicate_same_calendar_day_price_bars(monk
     try:
         with SessionDup() as s_dup, SessionClean() as s_clean:
             for day_dt, c_val in zip(bar_days, closes):
-                # Older bar at 00:00Z, newer bar on same day at 04:00Z with slightly updated close
+                # Older bar at 00:00Z, newer bar on same exchange-local NY day at 12:00Z
                 updated_close = float(c_val * 1.001)
                 s_dup.add(PriceBar(symbol="HG=F", date=day_dt, open=float(c_val), high=float(c_val), low=float(c_val), close=float(c_val), volume=100.0))
-                s_dup.add(PriceBar(symbol="HG=F", date=day_dt + timedelta(hours=4), open=updated_close, high=updated_close, low=updated_close, close=updated_close, volume=100.0))
-                s_clean.add(PriceBar(symbol="HG=F", date=day_dt + timedelta(hours=4), open=updated_close, high=updated_close, low=updated_close, close=updated_close, volume=100.0))
+                s_dup.add(PriceBar(symbol="HG=F", date=day_dt + timedelta(hours=12), open=updated_close, high=updated_close, low=updated_close, close=updated_close, volume=100.0))
+                s_clean.add(PriceBar(symbol="HG=F", date=day_dt + timedelta(hours=12), open=updated_close, high=updated_close, low=updated_close, close=updated_close, volume=100.0))
             s_dup.commit()
             s_clean.commit()
 

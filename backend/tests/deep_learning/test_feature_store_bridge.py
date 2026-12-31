@@ -131,7 +131,9 @@ def test_build_tft_dataframe_drops_missing_target_by_default(monkeypatch):
     assert master.index.max() == dates[-1]
     assert dates[-5] in master.index
     assert master["target"].isna().sum() == 0
-    assert master["target_5d_log_return"].isna().sum() == 0
+    # Trailing H=5 unsettled origins must stay NaN (never fake-zero-filled); settled origins must be finite.
+    assert master["target_5d_log_return"].iloc[:-5].isna().sum() == 0
+    assert master["target_5d_log_return"].iloc[-5:].isna().all()
     assert master.loc[dates[-6], "target_5d_log_return"] == pytest.approx(float(np.log(6.20 / 6.01)))
 
 
@@ -281,7 +283,7 @@ def test_build_tft_dataframe_keeps_latest_bar_for_inference(monkeypatch):
 
     assert master.index.max() == dates[-1]
     assert master.loc[dates[-1], "target"] == pytest.approx(float(np.log(6.20 / 6.15)))
-    assert master.loc[dates[-1], "target_5d_log_return"] == 0.0
+    assert pd.isna(master.loc[dates[-1], "target_5d_log_return"])
     assert master["target"].isna().sum() == 0
 
 

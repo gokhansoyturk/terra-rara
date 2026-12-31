@@ -93,11 +93,14 @@ def test_low_coverage_is_rejected_to_preserve_last_good_snapshot():
 def test_sparkline_normalization_and_provider_error_fallback():
     from app.heatmap import _history_quotes, _history_sparklines
 
-    index = pd.date_range("2026-01-01", periods=3)
+    index = pd.date_range("2026-01-01", periods=3, freq="B")
     frame = pd.DataFrame({"Close": [10.0, 11.0, 12.0]}, index=index)
     assert _history_sparklines(frame, ["FCX"])["FCX"] == [100.0, 110.0, 120.0]
     assert _history_quotes(frame, ["FCX"])["FCX"]["price"] == 12.0
     assert round(_history_quotes(frame, ["FCX"])["FCX"]["changePercent"], 3) == 9.091
+    # Weekend ghost bars must be stripped cleanly
+    wknd_frame = pd.DataFrame({"Close": [10.0, 11.0, 99.0]}, index=pd.date_range("2026-01-01", periods=3))
+    assert _history_sparklines(wknd_frame, ["FCX"])["FCX"] == [100.0, 110.0]
     assert _history_sparklines(pd.DataFrame(), ["FCX"]) == {}
 
     quarterly = pd.DataFrame(

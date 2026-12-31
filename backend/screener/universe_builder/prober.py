@@ -95,9 +95,23 @@ def _evaluate_history_df(
             result.error = f"insufficient_history_{len(clean_df)}_days"
             return result
 
-        clean_df.index = pd.to_datetime(clean_df.index)
-        if clean_df.index.tz is not None:
-            clean_df.index = clean_df.index.tz_localize(None)
+        from app.price_utils import exchange_local_date, filter_weekday_index
+
+        idx = pd.to_datetime(clean_df.index, errors="coerce")
+        valid_mask = idx.notna()
+        clean_df = clean_df.loc[valid_mask]
+        clean_df.index = idx[valid_mask]
+        clean_df = filter_weekday_index(clean_df, canonical_ticker)
+        if clean_df.empty:
+            result.error = "no_data_returned"
+            return result
+        clean_df.index = pd.DatetimeIndex(
+            [exchange_local_date(ts, canonical_ticker) for ts in clean_df.index]
+        )
+        clean_df = clean_df[~clean_df.index.duplicated(keep="last")].sort_index()
+        if len(clean_df) < min_history_days:
+            result.error = f"insufficient_history_{len(clean_df)}_days"
+            return result
 
         weekly = clean_df["Close"].resample(frequency).last().dropna()
         if len(weekly) < 52:

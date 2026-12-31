@@ -446,7 +446,9 @@ class BacktestRunner:
                             if not close_df.empty:
                                 close_df.columns = ["date", "close"]
                                 close_df["date"] = _normalize_exchange_dates(close_df["date"])
-                                close_df = close_df.dropna(subset=["date"]).drop_duplicates(
+                                close_df = close_df.dropna(subset=["date"])
+                                close_df = close_df.loc[close_df["date"].dt.dayofweek < 5]
+                                close_df = close_df.drop_duplicates(
                                     subset=["date"], keep="last"
                                 )
                                 close_df["symbol"] = sym
@@ -466,7 +468,9 @@ class BacktestRunner:
                     df = hist[["Close"]].dropna().reset_index()
                     df.columns = ["date", "close"]
                     df["date"] = _normalize_exchange_dates(df["date"])
-                    df = df.dropna(subset=["date"]).drop_duplicates(subset=["date"], keep="last")
+                    df = df.dropna(subset=["date"])
+                    df = df.loc[df["date"].dt.dayofweek < 5]
+                    df = df.drop_duplicates(subset=["date"], keep="last")
                     df["symbol"] = symbol
                     self._price_cache[(symbol, train_start, end)] = df
                     cached_frames.append(df)
@@ -1172,7 +1176,7 @@ class TFTBacktestRunner:
                     )
                     full_closes = (
                         pd.to_numeric(
-                            close_for_fnd.reindex(df.index, method="ffill").bfill(),
+                            close_for_fnd.reindex(df.index, method="ffill"),
                             errors="coerce",
                         ).to_numpy(dtype=np.float64)
                         if close_for_fnd is not None and not close_for_fnd.empty
@@ -1385,7 +1389,7 @@ class TFTBacktestRunner:
         )
         anchor_norm = pd.to_datetime(anchor_dates).tz_localize(None).normalize()
         aligned_px = (
-            close_series.reindex(anchor_norm, method="ffill").bfill()
+            close_series.reindex(anchor_norm, method="ffill")
             if close_series is not None and not close_series.empty
             else pd.Series(dtype=float)
         )
@@ -1457,12 +1461,46 @@ class TFTBacktestRunner:
         else:
             self.last_theta_comparison = {}
 
-        val_end_date = split_dates.get("val_end_date") if isinstance(split_dates, dict) else None
-        if val_end_date and not pred_df.empty:
+        oos_boundary_date = (
+            split_dates.get("test_start_date")
+            if isinstance(split_dates, dict) and split_dates.get("test_start_date")
+            else (split_dates.get("val_end_date") if isinstance(split_dates, dict) else None)
+        )
+        oos_boundary_basis = (
+            "test_start_date"
+            if isinstance(split_dates, dict) and split_dates.get("test_start_date")
+            else ("val_end_date" if oos_boundary_date else "unknown")
+        )
+        self.last_walkforward_report["oos_boundary_basis"] = oos_boundary_basis
+        self.last_walkforward_report["in_sample_contaminated"] = None
+        self.last_walkforward_report["in_sample_overlap_windows"] = None
+        self.last_strict_oos_report = {
+            "in_sample_contaminated": None,
+            "overlap_excluded_windows": None,
+            "oos_boundary_basis": oos_boundary_basis,
+        }
+        if oos_boundary_date and not pred_df.empty:
             try:
-                val_end_ts = pd.Timestamp(val_end_date).tz_localize(None).normalize()
+                boundary_ts = pd.Timestamp(oos_boundary_date).tz_localize(None).normalize()
                 pred_dates_norm = pd.to_datetime(pred_df["date"]).dt.tz_localize(None).dt.normalize()
-                strict_df = pred_df.loc[pred_dates_norm > val_end_ts].copy()
+                strict_mask = (
+                    pred_dates_norm >= boundary_ts
+                    if oos_boundary_basis == "test_start_date"
+                    else pred_dates_norm > boundary_ts
+                )
+                strict_df = pred_df.loc[strict_mask].copy()
+                overlap_windows = int(len(pred_df) - len(strict_df))
+                is_contaminated = bool(overlap_windows > 0)
+                self.last_walkforward_report["in_sample_contaminated"] = is_contaminated
+                self.last_walkforward_report["in_sample_overlap_windows"] = overlap_windows
+                self.last_strict_oos_report = {
+                    "n_predictions": int(len(strict_df)),
+                    "overlap_excluded_windows": overlap_windows,
+                    "in_sample_contaminated": is_contaminated,
+                    "oos_boundary_basis": oos_boundary_basis,
+                    "oos_boundary_date": str(oos_boundary_date),
+                    "val_end_date": str(split_dates.get("val_end_date") or ""),
+                }
                 if len(strict_df) >= 15:
                     strict_metrics = _compute_backtest_metrics(
                         strict_df,
@@ -1471,14 +1509,13 @@ class TFTBacktestRunner:
                         metric_space="cumulative_log_return_5d",
                     )
                     strict_dates = pd.DatetimeIndex(strict_df["date"])
-                    self.last_strict_oos_report = {
-                        "n_predictions": int(len(strict_df)),
-                        "overlap_excluded_windows": int(len(pred_df) - len(strict_df)),
-                        "val_end_date": str(val_end_date),
-                        "start_date": strict_dates.min().date().isoformat(),
-                        "end_date": strict_dates.max().date().isoformat(),
-                        "metrics": asdict(strict_metrics),
-                    }
+                    self.last_strict_oos_report.update(
+                        {
+                            "start_date": strict_dates.min().date().isoformat(),
+                            "end_date": strict_dates.max().date().isoformat(),
+                            "metrics": asdict(strict_metrics),
+                        }
+                    )
                     if len(theta_input) >= 80:
                         strict_theta = theta_backtest(
                             theta_input,
@@ -1539,6 +1576,11 @@ class TFTBacktestRunner:
         if not verdict:
             verdict = "TFT_SUPERIOR" if tft_metrics.mae_vs_naive_zero < 1.0 and tft_metrics.sharpe_ratio > 0 else "MIXED"
 
+        wf_summary_out = dict(self.last_walkforward_report.get("summary", {}) or {})
+        wf_summary_out["in_sample_contaminated"] = self.last_walkforward_report.get("in_sample_contaminated")
+        wf_summary_out["in_sample_overlap_windows"] = self.last_walkforward_report.get("in_sample_overlap_windows")
+        wf_summary_out["oos_boundary_basis"] = self.last_walkforward_report.get("oos_boundary_basis")
+
         return {
             "run_id": self.run_id,
             "generated_at": datetime.now(timezone.utc).isoformat(),
@@ -1549,7 +1591,9 @@ class TFTBacktestRunner:
             ),
             "xgboost": asdict(xgb_metrics),
             "tft_asro": asdict(tft_metrics),
-            "tft_walkforward_summary": self.last_walkforward_report.get("summary", {}),
+            "tft_walkforward_summary": wf_summary_out,
+            "in_sample_contaminated": self.last_walkforward_report.get("in_sample_contaminated"),
+            "in_sample_overlap_windows": self.last_walkforward_report.get("in_sample_overlap_windows"),
             "windows": self.last_walkforward_report.get("windows", []),
             "theta_comparison": theta_comp,
             "split_dates": self.last_split_dates,
@@ -1632,6 +1676,8 @@ def _persist_tft_report_to_db(tft_comparison: dict) -> None:
             "xgboost": tft_comparison.get("xgboost", {}),
             "tft_asro": tft_asro,
             "tft_walkforward": wf_summary,
+            "in_sample_contaminated": tft_comparison.get("in_sample_contaminated"),
+            "in_sample_overlap_windows": tft_comparison.get("in_sample_overlap_windows"),
             "horizon_note": tft_comparison.get("horizon_note"),
             "delta_mae_pct": tft_comparison.get("delta_mae_pct"),
             "delta_mae_basis": tft_comparison.get("delta_mae_basis"),

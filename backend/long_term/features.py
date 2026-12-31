@@ -18,6 +18,8 @@ from sqlalchemy.orm import Session
 
 from app.instruments import canonicalize_instrument_symbol
 from app.models import PriceBar
+from app.price_utils import exchange_local_date, filter_weekday_index
+from deep_learning.data.physical_feeds import LBS_PER_METRIC_TONNE
 from long_term.schemas import (
     LongTermMacroPillar,
     LongTermMacroScorecard,
@@ -58,7 +60,7 @@ FRED_SERIES_LAG_DAYS: dict[str, int] = {
     "T10YIE": 2,
     "DTWEXBGS": 7,
     "T10Y2Y": 2,
-    "INDPRO": 21,
+    "INDPRO": 47,
     "NFCI": 7,
     "WALCL": 7,
     "CHNLOLITONOSTSAM": 45,
@@ -164,39 +166,18 @@ class LongTermPanelBundle:
     missing_macro_series: list[str] = field(default_factory=list)
 
 
-def _normalize_bar_calendar_dates(raw_dates: pd.Series, utc_ts: pd.Series) -> pd.Series:
-    """Normalize bar timestamps to tz-naive midnight preserving explicit non-UTC offsets."""
-    utc_norm = utc_ts.dt.tz_localize(None).dt.normalize()
+def _normalize_bar_calendar_dates(
+    raw_dates: pd.Series,
+    utc_ts: pd.Series,
+    symbol: Optional[str] = None,
+) -> pd.Series:
+    """Normalize bar timestamps to tz-naive midnight on the symbol's exchange-local calendar."""
     if raw_dates.empty:
-        return utc_norm
-
-    needs_offset_scan = False
-    for raw_val in raw_dates:
-        if isinstance(raw_val, datetime):
-            offset = raw_val.utcoffset()
-            if offset is not None and offset != timedelta(0):
-                needs_offset_scan = True
-                break
-        elif isinstance(raw_val, str):
-            stripped = raw_val.strip()
-            if not stripped.endswith(("Z", "z", "+00:00", "-00:00")):
-                needs_offset_scan = True
-                break
-
-    if not needs_offset_scan:
-        return utc_norm
-
-    normalized = []
-    for raw_val, utc_val in zip(raw_dates, utc_ts):
-        if isinstance(raw_val, datetime):
-            normalized.append(raw_val.date())
-        elif isinstance(raw_val, str) and not raw_val.strip().endswith(
-            ("Z", "z", "+00:00", "-00:00")
-        ):
-            parsed = pd.to_datetime(raw_val, errors="coerce")
-            normalized.append(parsed.date() if pd.notna(parsed) else utc_val.date())
-        else:
-            normalized.append(utc_val.date())
+        return utc_ts.dt.tz_localize(None).dt.normalize()
+    normalized = [
+        exchange_local_date(raw_val, symbol) or utc_val.date()
+        for raw_val, utc_val in zip(raw_dates, utc_ts)
+    ]
     return pd.to_datetime(normalized)
 
 
@@ -235,7 +216,7 @@ def clean_price_rows_to_series(rows: Iterable[tuple[Any, ...]], symbol: str) -> 
     if df.empty:
         return pd.Series(dtype="float64", name=symbol)
 
-    cal_dates = _normalize_bar_calendar_dates(df["date"], raw_ts)
+    cal_dates = _normalize_bar_calendar_dates(df["date"], raw_ts, symbol=symbol)
     df["_raw_ts"] = raw_ts.to_numpy()
     # Prefer canonical 00:00:00 UTC bars over legacy 04:00/05:00 UTC bars on duplicate calendar days.
     df["_is_midnight"] = (
@@ -924,18 +905,23 @@ def resample_daily_to_weekly_friday(
     if daily_panel is None or daily_panel.empty:
         return pd.DataFrame(), None
 
+    canonical_target = canonicalize_instrument_symbol(target_symbol)
     df = daily_panel.copy()
+    # Filter on exchange-local weekday BEFORE stripping tzinfo/normalizing so Sunday-evening
+    # UTC futures bars (e.g. Mon 02:00 UTC = Sun 22:00 ET) are stripped cleanly.
     idx = pd.to_datetime(df.index, errors="coerce")
-    if getattr(idx, "tz", None) is not None:
-        idx = idx.tz_localize(None)
-    df.index = idx.normalize()
-    df = df.loc[df.index.notna()]
-    df = df[~df.index.duplicated(keep="last")].sort_index()
-    df = df.loc[df.index.dayofweek < 5]
+    valid_mask = idx.notna()
+    df = df.loc[valid_mask]
+    df.index = idx[valid_mask]
+    df = filter_weekday_index(df, canonical_target)
     if df.empty:
         return pd.DataFrame(), None
-
-    canonical_target = canonicalize_instrument_symbol(target_symbol)
+    df.index = pd.DatetimeIndex(
+        [exchange_local_date(ts, canonical_target) for ts in df.index]
+    )
+    df = df[~df.index.duplicated(keep="last")].sort_index()
+    if df.empty:
+        return pd.DataFrame(), None
     if canonical_target in df.columns:
         valid_target_dates = df.index[df[canonical_target].notna() & (df[canonical_target] > 0.0)]
         actual_last_dt = valid_target_dates.max() if len(valid_target_dates) else df.index.max()
@@ -950,6 +936,35 @@ def resample_daily_to_weekly_friday(
     if canonical_target in weekly.columns:
         weekly = weekly.loc[weekly[canonical_target].notna() & (weekly[canonical_target] > 0.0)]
     return weekly, as_of_date
+
+
+def _weekly_lagged_target_close(
+    daily_panel: pd.DataFrame,
+    weekly_index: pd.DatetimeIndex,
+    *,
+    target_symbol: str,
+) -> Optional[pd.Series]:
+    """Return causally lagged ``HG=F`` close (t-1 trading day) resampled to ``W-FRI``."""
+    canonical_target = canonicalize_instrument_symbol(target_symbol)
+    if daily_panel is None or daily_panel.empty or canonical_target not in daily_panel.columns:
+        return None
+    df = daily_panel[[canonical_target]].copy()
+    idx = pd.to_datetime(df.index, errors="coerce")
+    valid_mask = idx.notna()
+    df = df.loc[valid_mask]
+    df.index = idx[valid_mask]
+    df = filter_weekday_index(df, canonical_target)
+    if df.empty:
+        return None
+    df.index = pd.DatetimeIndex(
+        [exchange_local_date(ts, canonical_target) for ts in df.index]
+    )
+    df = df[~df.index.duplicated(keep="last")].sort_index()
+    if df.empty:
+        return None
+    ser = pd.to_numeric(df[canonical_target], errors="coerce").where(lambda s: s > 0.0)
+    lagged_daily = ser.shift(1)
+    return lagged_daily.resample("W-FRI").last().reindex(weekly_index).ffill(limit=1)
 
 
 def _align_fred_to_weekly(
@@ -1080,13 +1095,21 @@ def build_long_term_feature_panel(
     if daily_or_weekly_panel is None or daily_or_weekly_panel.empty:
         raise ValueError("Price panel is empty")
 
+    is_partial_final_week = False
+    hg_lag1_weekly: Optional[pd.Series] = None
     if already_weekly:
         weekly = daily_or_weekly_panel.copy()
         idx = pd.to_datetime(weekly.index, errors="coerce")
-        if getattr(idx, "tz", None) is not None:
-            idx = idx.tz_localize(None)
-        weekly.index = idx.normalize()
-        weekly = weekly.sort_index()
+        valid_mask = idx.notna()
+        weekly = weekly.loc[valid_mask]
+        weekly.index = idx[valid_mask]
+        weekly = filter_weekday_index(weekly, canonical_target)
+        if weekly.empty:
+            raise ValueError(f"Target symbol {canonical_target} missing from weekly panel")
+        weekly.index = pd.DatetimeIndex(
+            [exchange_local_date(ts, canonical_target) for ts in weekly.index]
+        )
+        weekly = weekly[~weekly.index.duplicated(keep="last")].sort_index()
         as_of_date = as_of_date_override or weekly.index.max().strftime("%Y-%m-%d")
     else:
         weekly, detected_as_of = resample_daily_to_weekly_friday(
@@ -1094,6 +1117,14 @@ def build_long_term_feature_panel(
             target_symbol=canonical_target,
         )
         as_of_date = as_of_date_override or detected_as_of or ""
+        if detected_as_of and not weekly.empty:
+            actual_last_ts = pd.Timestamp(detected_as_of).normalize()
+            is_partial_final_week = bool(actual_last_ts < weekly.index[-1])
+        hg_lag1_weekly = _weekly_lagged_target_close(
+            daily_or_weekly_panel,
+            weekly.index,
+            target_symbol=canonical_target,
+        )
 
     if weekly.empty or canonical_target not in weekly.columns:
         raise ValueError(f"Target symbol {canonical_target} missing from weekly panel")
@@ -1109,6 +1140,11 @@ def build_long_term_feature_panel(
     r1 = _safe_log_ret(hg, 1)
     vol12 = r1.rolling(12, min_periods=8).std()
     vol26 = r1.rolling(26, min_periods=16).std()
+    if is_partial_final_week and len(vol12) > 1:
+        vol12.iloc[-1] = np.nan
+        vol26.iloc[-1] = np.nan
+        vol12 = vol12.ffill(limit=1)
+        vol26 = vol26.ffill(limit=1)
     sigma_w = (0.6 * vol26.fillna(vol12) + 0.4 * vol12.fillna(vol26)).clip(lower=0.008)
 
     features["hg_ret4"] = _safe_log_ret(hg, 4)
@@ -1257,7 +1293,11 @@ def build_long_term_feature_panel(
         if "lme_3m_usd_t" in lme_weekly.columns:
             lme_3m = lme_weekly["lme_3m_usd_t"].where(lambda s: s > 0.0)
             if lme_3m.notna().sum() >= 52:
-                comex_usd_t = hg * 2204.62262
+                # Align HG=F to LME's +1d publication lag causally (same-day HG vs T-1 LME
+                # injects 1-day async noise). When daily data is unavailable (already_weekly=True),
+                # fall back to contemporaneous weekly close without introducing future leakage.
+                hg_for_arb = hg_lag1_weekly if hg_lag1_weekly is not None else hg
+                comex_usd_t = hg_for_arb * LBS_PER_METRIC_TONNE
                 arb = (comex_usd_t - lme_3m) / lme_3m
                 features["comex_lme_arb"] = arb
                 features["comex_lme_arb_chg4w"] = arb - arb.shift(4)
@@ -1377,6 +1417,16 @@ def build_long_term_feature_panel(
     panel["target_log_ret_4w"] = np.log(hg.shift(-4) / hg)
     panel["target_log_ret_12w"] = np.log(hg.shift(-12) / hg)
     panel["target_log_ret_26w"] = np.log(hg.shift(-26) / hg)
+    if is_partial_final_week:
+        n_rows = len(panel)
+        for h_weeks, t_col in (
+            (4, "target_log_ret_4w"),
+            (12, "target_log_ret_12w"),
+            (26, "target_log_ret_26w"),
+        ):
+            settle_origin = n_rows - 1 - h_weeks
+            if settle_origin >= 0:
+                panel.iloc[settle_origin, panel.columns.get_loc(t_col)] = np.nan
 
     start_date = panel.index.min().strftime("%Y-%m-%d")
     end_date = as_of_date or panel.index.max().strftime("%Y-%m-%d")

@@ -61,6 +61,7 @@ from app.openrouter_client import (
     get_configured_api_keys,
 )
 from pipelines.market_calendar import (
+    CUTOFF_VERSION,
     assign_market_date,
     assign_market_date_and_after_close_series,
     is_after_close_news,
@@ -1492,7 +1493,14 @@ def compute_final_score_v2(
     prob_positive: float,
     prob_negative: float,
 ) -> dict[str, float | int]:
-    """Compute deterministic ensemble score for V2."""
+    """Compute strictly signed deterministic ensemble score for V2.
+
+    Generic corporate FinBERT measures *linguistic tone*, not copper-price direction
+    (e.g. "inventories pile up amid glut" and "mine strike halts output" both carry
+    negative tone despite opposite price impacts). Therefore directional sign comes
+    exclusively from the commodity-aware LLM/rule pair, while FinBERT contributes
+    only unsigned intensity aligned to that consensus sign (matching fallback V2).
+    """
     llm_impact = _clip(float(impact_score_llm), -1.0, 1.0)
     llm_conf = _clip(float(confidence_llm), 0.0, 1.0)
     relevance = _clip(float(relevance_score), 0.0, 1.0)
@@ -1501,31 +1509,31 @@ def compute_final_score_v2(
 
     normalized_event = _normalize_event_type(event_type)
     rule_sign = int(LLM_V2_EVENT_SIGN.get(normalized_event, 0))
-    rule_strength = float(LLM_V2_EVENT_STRENGTH.get(normalized_event, 0.25))
+    rule_strength = _clip(float(LLM_V2_EVENT_STRENGTH.get(normalized_event, 0.25)), 0.0, 1.0)
 
-    llm_sign = _sign(llm_impact)
-    final_sign = llm_sign if llm_sign != 0 else rule_sign
-    if final_sign == 0 and tone_mag >= 0.2:
-        final_sign = _sign(tone)
+    if normalized_event == "non_copper":
+        final_score = 0.0
+    else:
+        rule_signed = float(rule_sign) * rule_strength
+        llm_dir_sign_for_tone = _sign(llm_impact, eps=0.05)
+        anchor_sign = llm_dir_sign_for_tone if llm_dir_sign_for_tone != 0 else rule_sign
+        tone_signed = float(anchor_sign) * tone_mag if anchor_sign != 0 else 0.0
+        final_score = _clip(
+            (0.55 * llm_impact) + (0.25 * tone_signed) + (0.20 * rule_signed),
+            -1.0,
+            1.0,
+        )
+        if normalized_event == "mixed_unclear" and abs(llm_impact) < LLM_V2_LABEL_THRESHOLD:
+            final_score = _clip(final_score, -0.12, 0.12)
 
-    impact_mag = _clip(
-        (0.55 * abs(llm_impact))
-        + (0.25 * tone_mag)
-        + (0.20 * _clip(rule_strength, 0.0, 1.0)),
-        0.0,
-        1.0,
-    )
-    if final_sign == 0:
-        impact_mag = min(impact_mag, 0.12)
-
-    final_score = float(final_sign) * impact_mag
-    agreement = 1.0 if (rule_sign == 0 or llm_sign == 0 or llm_sign == rule_sign) else 0.4
+    llm_dir_sign = _sign(llm_impact, eps=0.05)
+    agreement = 1.0 if (rule_sign == 0 or llm_dir_sign == 0 or llm_dir_sign == rule_sign) else 0.4
     confidence_cal = _clip((0.50 * llm_conf) + (0.30 * agreement) + (0.20 * relevance), 0.01, 0.99)
 
     return {
         "rule_sign": rule_sign,
         "rule_strength": rule_strength,
-        "final_score": final_score,
+        "final_score": float(final_score),
         "confidence_calibrated": confidence_cal,
     }
 
@@ -1605,7 +1613,8 @@ def score_unscored_processed_articles(
             NewsSentimentV2.id.is_(None),
             NewsProcessed.duplicate_of_id.is_(None),
         )
-        .order_by(NewsRaw.published_at.asc(), NewsProcessed.id.asc())
+        # Score freshest breaking catalysts first so LLM budget limits never starve live radar.
+        .order_by(NewsRaw.published_at.desc(), NewsProcessed.id.desc())
     )
 
     if backfill_days is not None:
@@ -1862,9 +1871,12 @@ def score_unscored_processed_articles(
                 reasoning_json=json.dumps(payload, ensure_ascii=True),
                 model_fast=fast_model,
                 model_reliable=reliable_model,
-                market_date=assign_market_date(article["published_at"]),
+                market_date=max(
+                    assign_market_date(article["published_at"]),
+                    assign_market_date(article.get("fetched_at") or article["published_at"]),
+                ),
                 available_at=article.get("fetched_at") or article["published_at"],
-                cutoff_version="market_close_v1",
+                cutoff_version=CUTOFF_VERSION,
                 scored_at=datetime.now(timezone.utc),
             )
             session.add(sentiment_v2)
@@ -1935,7 +1947,7 @@ def _daily_sentiment_v2_row_matches(
         and existing.after_close_news_count == row["after_close_news_count"]
         and existing.days_since_last_material_news == row["days_since_last_material_news"]
         and bool(existing.stale_sentiment_flag) == bool(row["stale_sentiment_flag"])
-        and existing.cutoff_version == "market_close_v1"
+        and existing.cutoff_version == CUTOFF_VERSION
         and existing.source_version == "v2"
         and _float_matches(existing.sentiment_index, row["sentiment_index"])
         and _float_matches(existing.avg_confidence, row["avg_confidence"])
@@ -2011,8 +2023,19 @@ def aggregate_daily_sentiment_v2(
         logger.info("No valid post-2010 V2 articles available for daily aggregation")
         return 0
 
-    market_date_ts, after_close_series = assign_market_date_and_after_close_series(df["published_at"])
-    df["date"] = market_date_ts
+    from pipelines.market_calendar import market_close_utc
+
+    pub_market_ts, after_close_series = assign_market_date_and_after_close_series(df["published_at"])
+    available_series = df["fetched_at"].fillna(df["published_at"])
+    avail_market_ts, _ = assign_market_date_and_after_close_series(available_series)
+    # Assign causally to max(pub_market_date, avail_market_date) matching sentiment_market_date.py.
+    df["date"] = pd.Series(
+        np.maximum(
+            pub_market_ts.to_numpy(dtype="datetime64[ns]"),
+            avail_market_ts.to_numpy(dtype="datetime64[ns]"),
+        ),
+        index=df.index,
+    )
     df["after_close"] = after_close_series
     df["final_score"] = df["final_score"].astype(float)
     df["confidence_calibrated"] = df["confidence_calibrated"].astype(float)
@@ -2022,8 +2045,13 @@ def aggregate_daily_sentiment_v2(
     ).astype(np.int64)
 
     published_utc = pd.to_datetime(df["published_at"], utc=True)
-    available_utc = pd.to_datetime(df["fetched_at"].fillna(df["published_at"]), utc=True)
-    as_of_utc = available_utc.groupby(df["date"], sort=False).transform("max")
+    # Anchor exponential decay to the deterministic NY market close of each row's market_date
+    # so a late-backfilled article NEVER retroactively alters historical weights.
+    close_lookup = {d: market_close_utc(d) for d in df["date"].dt.date.unique()}
+    as_of_utc = pd.to_datetime(
+        df["date"].dt.date.map(close_lookup),
+        utc=True,
+    )
 
     raw_age_hours = (
         (as_of_utc - published_utc).dt.total_seconds().to_numpy(dtype=np.float64) / 3600.0
@@ -2091,7 +2119,7 @@ def aggregate_daily_sentiment_v2(
             grouped["material_news_count"].to_numpy(),
             grouped["after_close_news_count"].to_numpy(),
             grouped["avg_confidence"].to_numpy(),
-            grouped["relevance_score"] if "relevance_score" in grouped else grouped["avg_relevance"].to_numpy(),
+            grouped["avg_relevance"].to_numpy(),
         )
     ]
 
@@ -2163,7 +2191,7 @@ def aggregate_daily_sentiment_v2(
                 existing.after_close_news_count = row["after_close_news_count"]
                 existing.days_since_last_material_news = row["days_since_last_material_news"]
                 existing.stale_sentiment_flag = row["stale_sentiment_flag"]
-                existing.cutoff_version = "market_close_v1"
+                existing.cutoff_version = CUTOFF_VERSION
                 existing.avg_confidence = row["avg_confidence"]
                 existing.avg_relevance = row["avg_relevance"]
                 existing.source_version = "v2"
@@ -2179,7 +2207,7 @@ def aggregate_daily_sentiment_v2(
                 after_close_news_count=row["after_close_news_count"],
                 days_since_last_material_news=row["days_since_last_material_news"],
                 stale_sentiment_flag=row["stale_sentiment_flag"],
-                cutoff_version="market_close_v1",
+                cutoff_version=CUTOFF_VERSION,
                 avg_confidence=row["avg_confidence"],
                 avg_relevance=row["avg_relevance"],
                 source_version="v2",

@@ -110,17 +110,18 @@ def build_regime_event_features(master_like: pd.DataFrame) -> pd.DataFrame:
     out["regime_risk_off_macro"] = ((china_5d < -0.01) & (dxy_5d > 0)).astype(float)
     out["regime_supply_shock"] = ((supply_count > 0) | (inventory_draw_count > 0)).astype(float)
 
-    has_lme_feed = bool(lme_draw.abs().max() > 1e-12 or cancelled_ratio.abs().max() > 1e-12)
-    if has_lme_feed:
-        out["regime_inventory_tightness"] = (
-            (lme_draw_z > 1.0)
-            | (cancelled_ratio > cancelled_ratio.rolling(60, min_periods=20).mean())
-        ).astype(float)
-    else:
-        slope_z = _zscore(-curve_slope, 60, 20)
-        out["regime_inventory_tightness"] = (
-            (slope_z > 1.0) | (proxy_vol_spike > 0.0)
-        ).astype(float)
+    has_lme_so_far = (lme_draw.abs().cummax() > 1e-12) | (cancelled_ratio.abs().cummax() > 1e-12)
+    lme_tightness = (
+        (lme_draw_z > 1.0)
+        | (cancelled_ratio > cancelled_ratio.rolling(60, min_periods=20).mean())
+    ).astype(float)
+    slope_z = _zscore(-curve_slope, 60, 20)
+    proxy_tightness = ((slope_z > 1.0) | (proxy_vol_spike > 0.0)).astype(float)
+    out["regime_inventory_tightness"] = pd.Series(
+        np.where(has_lme_so_far.to_numpy(dtype=bool), lme_tightness.to_numpy(dtype=float), proxy_tightness.to_numpy(dtype=float)),
+        index=idx,
+        dtype=float,
+    )
 
     out["regime_high_vol_chop"] = (vol_z > 1.0).astype(float)
 

@@ -2431,7 +2431,7 @@ def forecast_horizon(
         horizon_label=spec.label,
         horizon_days=spec.days,
         horizon_weeks=spec.weeks,
-        target_date=_target_date(as_of_date, spec.days),
+        target_date=_target_date(as_of_date, spec.weeks * 5),
         reference_price=_round(ref_price, 4),
         target_price_q50=_round(prices[2], 4),
         expected_return=_round(simple[2], 6),

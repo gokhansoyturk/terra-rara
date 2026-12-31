@@ -11,7 +11,20 @@ import pandas as pd
 
 
 MARKET_TZ = ZoneInfo("America/New_York")
-CUT_OFF_LOCAL = time(17, 30)
+# COMEX Copper (HG=F) daily settlement occurs at 13:00 ET. Articles published after
+# settlement must roll to the next trading day to prevent post-close lookahead leakage.
+CUT_OFF_LOCAL = time(13, 0)
+CUTOFF_VERSION = "comex_1300_et_v2"
+
+
+def market_close_utc(
+    market_day: date,
+    *,
+    cutoff_local: time = CUT_OFF_LOCAL,
+) -> datetime:
+    """Return the exact UTC datetime corresponding to ``(market_day, cutoff_local)`` in NY."""
+    local_close = datetime.combine(market_day, cutoff_local, tzinfo=MARKET_TZ)
+    return local_close.astimezone(timezone.utc)
 
 
 def assign_market_date(

@@ -17,6 +17,44 @@ logger = logging.getLogger(__name__)
 MODEL_VERSION = "lt_committee_v5"
 
 
+def is_long_term_validation_promotable(
+    validation: Optional[dict[str, Any]],
+    *,
+    allow_legacy_ungated: bool = False,
+) -> bool:
+    """Return True iff validation passes promotion rules.
+
+    - Write-time (``allow_legacy_ungated=False``): fails closed on empty/non-dict
+      validation, requires strict boolean ``quality_gate_passed is True``, and
+      requires the default/primary ``60D`` horizon to pass when present (or all
+      validated horizons to pass when ``60D`` is absent).
+    - Read-time legacy compatibility (``allow_legacy_ungated=True``): permits
+      pre-gate rows that carry no ``quality_gate_passed`` field anywhere while
+      still rejecting any row with explicit ``False`` on ``60D`` or all horizons.
+    """
+    if not isinstance(validation, dict) or not validation:
+        return bool(allow_legacy_ungated)
+
+    flags: dict[str, bool] = {}
+    for key, entry in validation.items():
+        raw_flag = (
+            entry.get("quality_gate_passed")
+            if isinstance(entry, dict)
+            else getattr(entry, "quality_gate_passed", None)
+        )
+        if raw_flag is None:
+            continue
+        # Strict boolean check (reject truthy strings like "false").
+        flags[str(key)] = raw_flag is True
+
+    if not flags:
+        return bool(allow_legacy_ungated)
+
+    if "60D" in flags:
+        return flags["60D"] is True
+    return all(flags.values())
+
+
 def generate_long_term_outlook_report(
     session: Optional[Session] = None,
     symbol: str = "HG=F",
@@ -76,6 +114,27 @@ def run_long_term_outlook_stage(
         validation_dict = {
             k: v.model_dump(mode="json") for k, v in response.validation.items()
         }
+        if not is_long_term_validation_promotable(validation_dict, allow_legacy_ungated=False):
+            logger.warning(
+                "[run_id=%s] Refusing to overwrite active long-term snapshot for %s: quality gate did not pass",
+                run_id,
+                canonical_symbol,
+            )
+            return {
+                "ok": False,
+                "generated": False,
+                "symbol": canonical_symbol,
+                "as_of_date": response.as_of_date,
+                "reason": "quality_gate_failed",
+                "validation": {
+                    k: {
+                        "quality_gate_passed": v.get("quality_gate_passed"),
+                        "quality_gate_reasons": v.get("quality_gate_reasons"),
+                    }
+                    for k, v in validation_dict.items()
+                },
+            }
+        payload_dict["quality_gate_passed"] = True
         snapshot_row = LongTermOutlookSnapshot(
             symbol=canonical_symbol,
             as_of_date=response.as_of_date,

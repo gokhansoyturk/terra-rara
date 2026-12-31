@@ -121,7 +121,6 @@ def _daily_ohlc_components(df: pd.DataFrame, r1_s: pd.Series, rv20_s: pd.Series)
         and open_s is not None
         and high_s is not None
         and low_s is not None
-        and int(((high_s > low_s) & (close_s > 0.0) & (open_s > 0.0)).sum()) >= max(10, int(0.25 * len(df)))
     )
     if not has_ohlc:
         return {

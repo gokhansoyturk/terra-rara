@@ -349,6 +349,8 @@ def _history_close_series(frame: pd.DataFrame, symbol: str) -> Optional[pd.Serie
         return None
 
 
+from app.price_utils import filter_weekday_index
+
 def _history_sparklines(
     frame: pd.DataFrame,
     symbols: list[str],
@@ -362,6 +364,7 @@ def _history_sparklines(
             series = _history_close_series(frame, symbol)
             if series is None:
                 continue
+            series = filter_weekday_index(series, symbol)
             finite_values = [float(value) for value in series.dropna().tolist() if math.isfinite(float(value))]
             if len(finite_values) > points:
                 step = (len(finite_values) - 1) / (points - 1)
@@ -384,6 +387,7 @@ def _history_quotes(frame: pd.DataFrame, symbols: list[str]) -> dict[str, dict]:
         series = _history_close_series(frame, symbol)
         if series is None:
             continue
+        series = filter_weekday_index(series, symbol)
         try:
             finite = series.dropna()
             values = [float(value) for value in finite.tail(2).tolist() if math.isfinite(float(value))]

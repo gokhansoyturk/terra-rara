@@ -333,9 +333,10 @@ def test_syndicated_cross_publisher_and_cross_midnight_dedup():
 
         rows = session.query(NewsProcessed).order_by(NewsProcessed.raw_id).all()
         assert len(rows) == 6
-        # Pair 1 collapsed
-        assert rows[0].duplicate_of_id is None
-        assert rows[1].duplicate_of_id == rows[0].id
+        # Pair 1 collapsed onto the earlier published row (items[1] at 23:05 < items[0] at 23:06)
+        assert rows[1].duplicate_of_id is None
+        assert rows[0].duplicate_of_id == rows[1].id
+        assert "yahoo finance" not in rows[1].canonical_title
         assert "marketscreener" not in rows[0].canonical_title
         # Pair 2 (cross-midnight) collapsed
         assert rows[2].duplicate_of_id is None
@@ -344,10 +345,9 @@ def test_syndicated_cross_publisher_and_cross_midnight_dedup():
         assert rows[4].duplicate_of_id is None
         assert rows[5].duplicate_of_id is None
 
-        # Backfill dry-run is clean on newly processed rows
+        # Backfill dry-run is causally identical to live processing
         check = backfill_content_dedup(session, dry_run=True)
-        # Note: in Pair 1, item[1] (23:05) is 1 minute earlier than item[0] (23:06),
-        # so backfill ordered by published_at ASC prefers the earlier published row.
+        assert check["duplicate_updates"] == 0
         assert check["dedup_version_updates"] == 0
     finally:
         session.close()

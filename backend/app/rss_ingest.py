@@ -4,7 +4,7 @@ RSS feed ingestion with Google News RSS support.
 
 import logging
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 from urllib.parse import quote_plus
 
@@ -118,10 +118,18 @@ def fetch_rss_feed(
                 if not title:
                     continue
                 
-                # Parse date
+                # Parse date and prevent future-dated RSS timestamps from polluting live windows.
+                now_utc = datetime.now(timezone.utc)
                 published_at = parse_rss_date(published)
                 if not published_at:
-                    published_at = datetime.now(timezone.utc)
+                    published_at = now_utc
+                elif published_at > now_utc + timedelta(minutes=5):
+                    logger.debug(
+                        "Clamping future-dated RSS timestamp (%s) to now for %s",
+                        published_at.isoformat(),
+                        title[:80],
+                    )
+                    published_at = now_utc
                 
                 articles.append({
                     "title": title,

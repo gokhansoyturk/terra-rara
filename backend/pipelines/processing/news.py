@@ -19,17 +19,23 @@ from app.models import NewsRaw, NewsProcessed
 from app.utils import canonical_title, canonical_title_batch, clean_text, strip_publisher_suffix
 from app.data_manager import detect_language
 from app.db import get_db_type
+from pipelines.market_calendar import assign_market_date
 
 logger = logging.getLogger(__name__)
 
 DEDUP_VERSION = "content_v3"
 CROSS_DAY_DEDUP_WINDOW_HOURS = 48
+SAME_MARKET_DATE_LOOKBACK_HOURS = 120
 
 
 def _ensure_utc(dt: datetime) -> datetime:
     if dt.tzinfo is None:
         return dt.replace(tzinfo=timezone.utc)
     return dt.astimezone(timezone.utc)
+
+
+def _pub_key(value: Optional[str]) -> str:
+    return (normalize_publisher(value) or "unknown").casefold()
 
 
 def _is_specific_canonical_title(canon: str) -> bool:
@@ -97,12 +103,12 @@ def compute_content_dedup_key(
 
     For specific headlines (>= 15 chars and >= 3 words after stripping any
     trailing publisher attribution such as ' - marketscreener.com'), the
-    identity is keyed on (canonical_title, UTC publication_date) so identical
-    wire stories republished by multiple outlets collapse to one canonical row.
-    Short/generic titles fall back to including publisher to avoid false
-    collisions.
+    identity is keyed on (canonical_title, COMEX market_date via assign_market_date)
+    so identical wire stories republished by multiple outlets collapse to one
+    canonical row. Short/generic titles fall back to including publisher to avoid
+    false collisions.
     """
-    publication_date = _ensure_utc(published_at).date().isoformat()
+    publication_date = assign_market_date(_ensure_utc(published_at)).isoformat()
     if canonical_title_str is not None:
         c_title = canonical_title_str
     else:
@@ -125,7 +131,7 @@ def process_single_raw(
     raw: NewsRaw,
     run_id: uuid.UUID,
     *,
-    canonical_cache: Optional[dict[str, int]] = None,
+    canonical_cache: Optional[dict[str, tuple[int, datetime]]] = None,
     _is_duplicate_out: Optional[list[bool]] = None,
 ) -> Optional[int]:
     """
@@ -162,41 +168,81 @@ def process_single_raw(
         # already processed in this batch.
         with session.begin_nested():
             raw.publisher = publisher
+            pub_utc = _ensure_utc(raw.published_at)
+            pub_market_date = assign_market_date(pub_utc)
+            pub_norm_key = _pub_key(publisher)
+            is_specific = _is_specific_canonical_title(canon)
+
+            best_candidate: Optional[tuple[datetime, int]] = None
             if canonical_cache is not None and dedup in canonical_cache:
-                duplicate_of_id = canonical_cache[dedup]
+                cached_id, cached_pub = canonical_cache[dedup]
+                if cached_pub <= pub_utc:
+                    best_candidate = (cached_pub, cached_id)
             else:
                 canonical = (
-                    session.query(NewsProcessed)
+                    session.query(NewsProcessed.id, NewsRaw.published_at)
+                    .join(NewsRaw, NewsRaw.id == NewsProcessed.raw_id)
                     .filter(
                         NewsProcessed.dedup_key == dedup,
                         NewsProcessed.duplicate_of_id.is_(None),
+                        NewsRaw.published_at <= pub_utc,
                     )
+                    .order_by(NewsRaw.published_at.asc(), NewsProcessed.id.asc())
                     .first()
                 )
-                duplicate_of_id = canonical.id if canonical is not None else None
-                if duplicate_of_id is None and _is_specific_canonical_title(canon):
-                    pub_utc = _ensure_utc(raw.published_at)
-                    window = timedelta(hours=CROSS_DAY_DEDUP_WINDOW_HOURS)
-                    nearby = (
-                        session.query(NewsProcessed.id, NewsRaw.published_at)
-                        .join(NewsRaw, NewsRaw.id == NewsProcessed.raw_id)
-                        .filter(
-                            NewsProcessed.canonical_title_hash == canon_hash,
-                            NewsProcessed.duplicate_of_id.is_(None),
-                            NewsRaw.published_at >= pub_utc - window,
-                            NewsRaw.published_at <= pub_utc + window,
-                        )
-                        .order_by(NewsRaw.published_at.asc(), NewsProcessed.id.asc())
-                        .first()
-                    )
-                    if nearby is not None:
-                        duplicate_of_id = nearby[0]
-                if canonical_cache is not None and duplicate_of_id is not None:
-                    canonical_cache[dedup] = duplicate_of_id
+                if canonical is not None:
+                    best_candidate = (_ensure_utc(canonical[1]), canonical[0])
 
-            row_key = dedup if duplicate_of_id is None else hashlib.sha256(
-                f"duplicate|{raw.id}|{dedup}".encode("utf-8")
-            ).hexdigest()
+            lookback_h = (
+                CROSS_DAY_DEDUP_WINDOW_HOURS
+                if is_specific
+                else SAME_MARKET_DATE_LOOKBACK_HOURS
+            )
+            window = timedelta(hours=lookback_h)
+            nearby_rows = (
+                session.query(NewsProcessed.id, NewsRaw.published_at, NewsRaw.publisher)
+                .join(NewsRaw, NewsRaw.id == NewsProcessed.raw_id)
+                .filter(
+                    NewsProcessed.canonical_title_hash == canon_hash,
+                    NewsProcessed.duplicate_of_id.is_(None),
+                    NewsRaw.published_at >= pub_utc - window,
+                    NewsRaw.published_at <= pub_utc,
+                )
+                .order_by(NewsRaw.published_at.asc(), NewsProcessed.id.asc())
+                .all()
+            )
+            for n_id, n_pub, n_publisher in nearby_rows:
+                n_pub_utc = _ensure_utc(n_pub)
+                if not is_specific:
+                    if (
+                        _pub_key(n_publisher) != pub_norm_key
+                        or assign_market_date(n_pub_utc) != pub_market_date
+                    ):
+                        continue
+                cand = (n_pub_utc, n_id)
+                if best_candidate is None or cand < best_candidate:
+                    best_candidate = cand
+                break
+
+            duplicate_of_id: Optional[int] = best_candidate[1] if best_candidate is not None else None
+            if canonical_cache is not None and best_candidate is not None:
+                canonical_pub_utc, canonical_id = best_candidate
+                if dedup not in canonical_cache or canonical_pub_utc < canonical_cache[dedup][1]:
+                    canonical_cache[dedup] = (canonical_id, canonical_pub_utc)
+
+            if duplicate_of_id is not None:
+                row_key = hashlib.sha256(f"duplicate|{raw.id}|{dedup}".encode("utf-8")).hexdigest()
+            else:
+                colliding = (
+                    session.query(NewsProcessed.id)
+                    .filter(NewsProcessed.dedup_key == dedup)
+                    .first()
+                )
+                row_key = (
+                    hashlib.sha256(f"canonical|{raw.id}|{dedup}".encode("utf-8")).hexdigest()
+                    if colliding is not None
+                    else dedup
+                )
             processed = NewsProcessed(
                 raw_id=raw.id,
                 canonical_title=canon[:500],
@@ -213,7 +259,7 @@ def process_single_raw(
             session.flush()
             processed_id = processed.id
             if canonical_cache is not None and duplicate_of_id is None and processed_id is not None:
-                canonical_cache[dedup] = processed_id
+                canonical_cache[dedup] = (processed_id, pub_utc)
             if _is_duplicate_out is not None:
                 _is_duplicate_out.append(duplicate_of_id is not None)
         return processed_id
@@ -257,7 +303,7 @@ def process_raw_to_processed(
         session.query(NewsRaw)
         .outerjoin(NewsProcessed, NewsRaw.id == NewsProcessed.raw_id)
         .filter(NewsProcessed.id.is_(None))
-        .order_by(NewsRaw.id)
+        .order_by(NewsRaw.published_at.asc(), NewsRaw.id.asc())
     )
     
     total = unprocessed_query.count()
@@ -266,7 +312,7 @@ def process_raw_to_processed(
     if total == 0:
         return stats
     
-    canonical_cache: dict[str, int] = {}
+    canonical_cache: dict[str, tuple[int, datetime]] = {}
     failed_raw_ids: set[int] = set()
     previous_batch_ids: Optional[list[int]] = None
 
@@ -310,59 +356,67 @@ def process_raw_to_processed(
             )
         ]
 
-        # Pre-populate canonical_cache for this batch in a single SQL query
-        recent_title_canonicals: dict[str, list[tuple[int, datetime]]] = {}
+        # Pre-populate canonical_cache, occupied dedup_keys, and recent title canonicals.
+        existing_dedup_keys_in_db: set[str] = set()
+        recent_title_canonicals: dict[str, list[tuple[int, datetime, str]]] = {}
         if isinstance(session, Session):
-            missing_keys = [k for k in set(batch_dedup_keys) if k not in canonical_cache]
+            unique_batch_keys = list(set(batch_dedup_keys))
+            if unique_batch_keys:
+                occupied_rows = (
+                    session.query(NewsProcessed.dedup_key)
+                    .filter(NewsProcessed.dedup_key.in_(unique_batch_keys))
+                    .all()
+                )
+                existing_dedup_keys_in_db = {r[0] for r in occupied_rows}
+
+            missing_keys = [k for k in unique_batch_keys if k not in canonical_cache]
             if missing_keys:
                 existing_canonicals = (
-                    session.query(NewsProcessed.dedup_key, NewsProcessed.id)
+                    session.query(NewsProcessed.dedup_key, NewsProcessed.id, NewsRaw.published_at)
+                    .join(NewsRaw, NewsRaw.id == NewsProcessed.raw_id)
                     .filter(
                         NewsProcessed.dedup_key.in_(missing_keys),
                         NewsProcessed.duplicate_of_id.is_(None),
                     )
+                    .order_by(NewsRaw.published_at.asc(), NewsProcessed.id.asc())
                     .all()
                 )
-                for d_key, p_id in existing_canonicals:
-                    canonical_cache[d_key] = p_id
+                for d_key, p_id, p_at in existing_canonicals:
+                    canonical_cache.setdefault(d_key, (p_id, _ensure_utc(p_at)))
 
-            specific_hashes = list(
-                {
-                    ch
-                    for c, ch in zip(batch_canons, batch_canon_hashes)
-                    if _is_specific_canonical_title(c)
-                }
-            )
-            if specific_hashes:
+            all_batch_hashes = list(set(batch_canon_hashes))
+            if all_batch_hashes:
                 pub_times = [_ensure_utc(r.published_at) for r in batch]
-                window = timedelta(hours=CROSS_DAY_DEDUP_WINDOW_HOURS)
+                window = timedelta(hours=SAME_MARKET_DATE_LOOKBACK_HOURS)
                 nearby_rows = (
                     session.query(
                         NewsProcessed.canonical_title_hash,
                         NewsProcessed.id,
                         NewsRaw.published_at,
+                        NewsRaw.publisher,
                     )
                     .join(NewsRaw, NewsRaw.id == NewsProcessed.raw_id)
                     .filter(
-                        NewsProcessed.canonical_title_hash.in_(specific_hashes),
+                        NewsProcessed.canonical_title_hash.in_(all_batch_hashes),
                         NewsProcessed.duplicate_of_id.is_(None),
                         NewsRaw.published_at >= min(pub_times) - window,
-                        NewsRaw.published_at <= max(pub_times) + window,
+                        NewsRaw.published_at <= max(pub_times),
                     )
                     .order_by(NewsRaw.published_at.asc(), NewsProcessed.id.asc())
                     .all()
                 )
-                for ch, p_id, p_at in nearby_rows:
+                for ch, p_id, p_at, p_pub in nearby_rows:
                     recent_title_canonicals.setdefault(ch, []).append(
-                        (p_id, _ensure_utc(p_at))
+                        (p_id, _ensure_utc(p_at), _pub_key(p_pub))
                     )
         
         # Batch accumulation: avoid per-row session.begin_nested() and flush()
         new_canonicals: list[tuple[NewsRaw, NewsProcessed, str]] = []
         known_duplicates: list[NewsProcessed] = []
         intra_batch_duplicates: list[tuple[NewsRaw, str, str, str, str, str, Optional[str], Optional[float]]] = []
-        batch_canonical_keys: dict[str, NewsProcessed] = {}
+        batch_canonical_keys: dict[str, tuple[NewsProcessed, datetime]] = {}
         batch_specific_titles: dict[str, list[tuple[str, datetime]]] = {}
+        batch_claimed_keys: set[str] = set(existing_dedup_keys_in_db)
         window_seconds = CROSS_DAY_DEDUP_WINDOW_HOURS * 3600
 
         for raw, publisher, canon, canon_hash, dedup in zip(
@@ -371,6 +425,9 @@ def process_raw_to_processed(
             stats["processed"] += 1
             raw.publisher = publisher
             pub_utc = _ensure_utc(raw.published_at)
+            pub_market_date = assign_market_date(pub_utc)
+            pub_norm_key = _pub_key(publisher)
+            is_specific = _is_specific_canonical_title(canon)
 
             cleaned = clean_text(raw.title)
             if raw.description:
@@ -380,22 +437,46 @@ def process_raw_to_processed(
             language = detect_language(cleaned)
             language_confidence = None
 
-            duplicate_of_id: Optional[int] = canonical_cache.get(dedup)
-            if duplicate_of_id is None and _is_specific_canonical_title(canon):
-                for cid, c_pub in recent_title_canonicals.get(canon_hash, ()):
-                    if abs((pub_utc - c_pub).total_seconds()) <= window_seconds:
-                        duplicate_of_id = cid
+            best_db_cand: Optional[tuple[datetime, int]] = None
+            cached_entry = canonical_cache.get(dedup)
+            if cached_entry is not None and cached_entry[1] <= pub_utc:
+                best_db_cand = (cached_entry[1], cached_entry[0])
+            for cid, c_pub, c_pub_key in recent_title_canonicals.get(canon_hash, ()):
+                if c_pub > pub_utc:
+                    break
+                if is_specific:
+                    dt_sec = (pub_utc - c_pub).total_seconds()
+                    if not (0.0 <= dt_sec <= window_seconds):
+                        continue
+                else:
+                    if c_pub_key != pub_norm_key or assign_market_date(c_pub) != pub_market_date:
+                        continue
+                cand = (c_pub, cid)
+                if best_db_cand is None or cand < best_db_cand:
+                    best_db_cand = cand
+                break
+
+            best_intra_cand: Optional[tuple[datetime, str]] = None
+            prev_same = batch_canonical_keys.get(dedup)
+            if prev_same is not None and prev_same[1] <= pub_utc:
+                best_intra_cand = (prev_same[1], dedup)
+            if is_specific:
+                for prev_dedup, prev_pub in batch_specific_titles.get(canon_hash, ()):
+                    dt_sec = (pub_utc - prev_pub).total_seconds()
+                    if 0.0 <= dt_sec <= window_seconds:
+                        icand = (prev_pub, prev_dedup)
+                        if best_intra_cand is None or icand < best_intra_cand:
+                            best_intra_cand = icand
                         break
 
             intra_target_dedup: Optional[str] = None
-            if duplicate_of_id is None:
-                if dedup in batch_canonical_keys:
-                    intra_target_dedup = dedup
-                elif _is_specific_canonical_title(canon):
-                    for prev_dedup, prev_pub in batch_specific_titles.get(canon_hash, ()):
-                        if abs((pub_utc - prev_pub).total_seconds()) <= window_seconds:
-                            intra_target_dedup = prev_dedup
-                            break
+            duplicate_of_id: Optional[int] = None
+            if best_intra_cand is not None and (
+                best_db_cand is None or best_intra_cand[0] < best_db_cand[0]
+            ):
+                intra_target_dedup = best_intra_cand[1]
+            elif best_db_cand is not None:
+                duplicate_of_id = best_db_cand[1]
 
             if duplicate_of_id is not None:
                 row_key = hashlib.sha256(f"duplicate|{raw.id}|{dedup}".encode("utf-8")).hexdigest()
@@ -419,12 +500,18 @@ def process_raw_to_processed(
                 )
                 stats["duplicates"] += 1
             else:
+                row_key = (
+                    hashlib.sha256(f"canonical|{raw.id}|{dedup}".encode("utf-8")).hexdigest()
+                    if dedup in batch_claimed_keys
+                    else dedup
+                )
+                batch_claimed_keys.add(row_key)
                 proc = NewsProcessed(
                     raw_id=raw.id,
                     canonical_title=canon[:500],
                     canonical_title_hash=canon_hash,
                     cleaned_text=cleaned,
-                    dedup_key=dedup,
+                    dedup_key=row_key,
                     dedup_version=DEDUP_VERSION,
                     duplicate_of_id=None,
                     language=language,
@@ -432,8 +519,8 @@ def process_raw_to_processed(
                     run_id=run_id,
                 )
                 new_canonicals.append((raw, proc, dedup))
-                batch_canonical_keys[dedup] = proc
-                if _is_specific_canonical_title(canon):
+                batch_canonical_keys[dedup] = (proc, pub_utc)
+                if is_specific:
                     batch_specific_titles.setdefault(canon_hash, []).append((dedup, pub_utc))
                 stats["inserted"] += 1
 
@@ -446,12 +533,15 @@ def process_raw_to_processed(
 
             session.flush()
 
-            for _, proc, dedup in new_canonicals:
-                canonical_cache[dedup] = proc.id
+            for raw_item, proc, dedup in new_canonicals:
+                raw_pub = _ensure_utc(raw_item.published_at)
+                if dedup not in canonical_cache or raw_pub < canonical_cache[dedup][1]:
+                    canonical_cache[dedup] = (proc.id, raw_pub)
 
             if intra_batch_duplicates:
                 for raw, canon, canon_hash, cleaned, dedup, target_dedup, lang, conf in intra_batch_duplicates:
-                    canonical_id = canonical_cache.get(target_dedup)
+                    target_entry = canonical_cache.get(target_dedup)
+                    canonical_id = target_entry[0] if target_entry is not None else None
                     row_key = hashlib.sha256(f"duplicate|{raw.id}|{dedup}".encode("utf-8")).hexdigest()
                     proc = NewsProcessed(
                         raw_id=raw.id,

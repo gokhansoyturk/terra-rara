@@ -120,7 +120,7 @@ class PriceFetcher:
             return None
         
         # Process: resample to weekly
-        df = self._process_to_weekly(df, frequency)
+        df = self._process_to_weekly(df, frequency, symbol=symbol)
         
         if df is None or df.empty:
             self.fetch_stats["failed"] += 1
@@ -174,27 +174,38 @@ class PriceFetcher:
     def _process_to_weekly(
         self,
         df: pd.DataFrame,
-        frequency: str
+        frequency: str,
+        symbol: Optional[str] = None,
     ) -> Optional[pd.DataFrame]:
         """Process daily data to weekly frequency."""
         
         try:
-            # Ensure datetime index without timezone
-            df.index = pd.to_datetime(df.index)
-            if df.index.tz is not None:
-                df.index = df.index.tz_localize(None)
+            from app.price_utils import exchange_local_date, filter_weekday_index
+
+            work = df.copy()
+            idx = pd.to_datetime(work.index, errors="coerce")
+            valid_mask = idx.notna()
+            work = work.loc[valid_mask]
+            work.index = idx[valid_mask]
+            work = filter_weekday_index(work, symbol)
+            if work.empty:
+                return None
+            work.index = pd.DatetimeIndex(
+                [exchange_local_date(ts, symbol) for ts in work.index]
+            )
+            work = work[~work.index.duplicated(keep="last")].sort_index()
             
             # Get price field
             price_col = self.config.price_field
-            if price_col not in df.columns:
+            if price_col not in work.columns:
                 # Fallback to Close
                 price_col = "Close"
-                if price_col not in df.columns:
-                    logger.warning(f"No price column found")
+                if price_col not in work.columns:
+                    logger.warning("No price column found")
                     return None
             
             # Resample to weekly (last observation)
-            weekly_close = df[price_col].resample(frequency).last()
+            weekly_close = work[price_col].resample(frequency).last()
             weekly_close = weekly_close.dropna()
             
             if len(weekly_close) < 10:
@@ -290,7 +301,7 @@ class PriceFetcher:
                             sub = batch_df[symbol]
                         elif self.config.price_field in batch_df.columns and len(chunk) == 1:
                             sub = batch_df
-                        weekly = self._process_to_weekly(sub.dropna(how="all"), frequency) if sub is not None and not sub.empty else None
+                        weekly = self._process_to_weekly(sub.dropna(how="all"), frequency, symbol=symbol) if sub is not None and not sub.empty else None
                         if weekly is not None:
                             if self.cache:
                                 params = FetchParams(

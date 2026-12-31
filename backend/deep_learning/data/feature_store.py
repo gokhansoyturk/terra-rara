@@ -954,11 +954,15 @@ def build_tft_dataframe(
     realized_vol_20d.name = "realized_vol_20d"
 
     material_move_5d = (
-        target_5d.abs()
-        > cfg.forecast.material_move_vol_multiple
-        * realized_vol_20d
-        * np.sqrt(cfg.forecast.primary_horizon_days)
-    ).astype(float)
+        (
+            target_5d.abs()
+            > cfg.forecast.material_move_vol_multiple
+            * realized_vol_20d
+            * np.sqrt(cfg.forecast.primary_horizon_days)
+        )
+        .astype(float)
+        .where(target_5d.notna(), np.nan)
+    )
     material_move_5d.name = "material_move_5d"
 
     from deep_learning.data.regime_features import build_regime_event_features
@@ -1040,7 +1044,20 @@ def build_tft_dataframe(
     elif len(master) >= 80:
         master = master.iloc[20:].copy()
 
-    master = master.fillna(0.0)
+    # Fill NaN with 0.0 on causal feature/realized columns (including realized 1D `target`
+    # when drop_missing_target=False for inference). Forward target/label columns must retain
+    # NaN on unsettled trailing origins (e.g. final H=5 rows for target_5d_log_return and
+    # material_move_5d) so callers never mistake unsettled observations for fake zero returns.
+    _preserve_nan_cols = {
+        "target_1d_log_return",
+        "target_5d_log_return",
+        "material_move_5d",
+        cfg.forecast.auxiliary_target_col,
+        cfg.forecast.primary_target_col,
+    }
+    fill_cols = [c for c in master.columns if c not in _preserve_nan_cols]
+    if fill_cols:
+        master[fill_cols] = master[fill_cols].fillna(0.0)
 
     # Sanitize column names: pytorch_forecasting forbids '.' and '-' in names
     master.columns = [
@@ -1232,6 +1249,8 @@ def build_tft_dataframe(
     validate_weekly_target_contract(
         master,
         mode="train" if drop_missing_target else "inference",
+        horizon=int(cfg.forecast.primary_horizon_days),
+        expect_unsettled_tail=bool(drop_missing_target),
     )
 
     # Also return the last valid close price for baseline_price calculation

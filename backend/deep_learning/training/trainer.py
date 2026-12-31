@@ -2187,7 +2187,7 @@ def train_tft_model(
 
         emp_train_weekly = None
         if cfg.forecast.primary_target_col in master_df.columns and val_end_pos > 0:
-            emp_cutoff = max(0, val_end_pos - int(cfg.forecast.primary_horizon_days) + 1)
+            emp_cutoff = max(0, val_end_pos - int(cfg.forecast.primary_horizon_days))
             if emp_cutoff > 0:
                 _emp_raw = pd.to_numeric(
                     master_df[cfg.forecast.primary_target_col].iloc[:emp_cutoff],
