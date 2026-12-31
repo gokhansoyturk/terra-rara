@@ -23,7 +23,7 @@ import {
 import { usePreferences } from '../contexts/PreferencesContext';
 import { playObservatoryChime, useObservatorySound } from '../utils/cosmicVision';
 import { dispatchDeskCommand, type DeskCommandDetail, type DeskTabKey } from '../features/dashboard/deskCommands';
-import '../design/workspace.css';
+import { PanelBoundary } from '../components/ui/PanelBoundary';
 import '../design/workspace-v2.css';
 
 const LazyCuprumCompanionPanel = lazy(() =>
@@ -298,9 +298,11 @@ function AppShellContent() {
         </footer>
       </div>
 
-      <Suspense fallback={null}>
-        <LazyCuprumCompanionPanel hideMinimizedPill />
-      </Suspense>
+      <PanelBoundary label="Cuprum">
+        <Suspense fallback={null}>
+          <LazyCuprumCompanionPanel hideMinimizedPill />
+        </Suspense>
+      </PanelBoundary>
 
       {paletteOpen && (
         <Suspense fallback={null}>

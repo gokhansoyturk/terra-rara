@@ -63,6 +63,11 @@ export function hasWeeklySignCollapse(predPosRate?: number, actualPosRate?: numb
 export function evaluateClientQualityGate(
   metrics?: TFTMetrics | null,
   qualityGate?: QualityGateResponse | null,
+  formatters?: {
+    t: (key: 'reliability.warnT1Sharpe' | 'reliability.warnTailCapture', params: Record<string, string | number>) => string;
+    fmtNum: (v: number, digits: number) => string;
+    fmtInt: (v: number) => string;
+  },
 ): {
   thresholds: QualityGateThresholds;
   passed: boolean | null;
@@ -130,10 +135,18 @@ export function evaluateClientQualityGate(
 
   const warnings: string[] = [];
   if (finite(m.sharpe_ratio) && m.sharpe_ratio < -0.3) {
-    warnings.push(`T+1 diagnostic Sharpe ${m.sharpe_ratio.toFixed(2)} < -0.30`);
+    warnings.push(
+      formatters
+        ? formatters.t('reliability.warnT1Sharpe', { val: formatters.fmtNum(m.sharpe_ratio, 2) })
+        : `T+1 diagnostic Sharpe ${m.sharpe_ratio.toFixed(2)} < -0.30`,
+    );
   }
   if (finite(m.weekly_tail_capture_rate) && m.weekly_tail_capture_rate < 0.3) {
-    warnings.push(`Weekly tail capture ${(m.weekly_tail_capture_rate * 100).toFixed(0)}% < 30%`);
+    warnings.push(
+      formatters
+        ? formatters.t('reliability.warnTailCapture', { pct: formatters.fmtInt(Math.round(m.weekly_tail_capture_rate * 100)) })
+        : `Weekly tail capture ${(m.weekly_tail_capture_rate * 100).toFixed(0)}% < 30%`,
+    );
   }
 
   return {
@@ -176,7 +189,11 @@ export function ModelReliability({
   const { readyLocale, t, fmt } = usePreferences();
   const uid = useId().replace(/:/g, '');
   const m: TFTMetrics = metrics ?? {};
-  const evaluation = evaluateClientQualityGate(m, qualityGate);
+  const evaluation = evaluateClientQualityGate(m, qualityGate, {
+    t,
+    fmtNum: (v, digits) => fmt.num(v, digits),
+    fmtInt: (v) => fmt.int(v),
+  });
   const { thresholds } = evaluation;
 
   const weekly = m.weekly_directional_accuracy;

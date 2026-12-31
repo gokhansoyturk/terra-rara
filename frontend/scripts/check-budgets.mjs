@@ -28,10 +28,11 @@ const dashboard = await sizes(new Set([...closure(entryKey), ...closure(overview
 // modern SaaS/editorial landings (150-300 KB JS, 15-40 KB CSS) and rich financial
 // dashboards (300-600 KB JS). Dynamic lazy chunks (e.g. WebGL/3D, news, heatmap)
 // are excluded from initialJS.
-const LIMITS = { initialJS: 250000, css: 35000, dashboardJS: 450000 };
+const LIMITS = { initialJS: 250000, css: 35000, dashboardCSS: 35000, dashboardJS: 450000 };
 const headroom = {
   initialJS: LIMITS.initialJS - initial.jsGzipBytes,
   css: LIMITS.css - initial.cssGzipBytes,
+  dashboardCSS: LIMITS.dashboardCSS - dashboard.cssGzipBytes,
   dashboardJS: LIMITS.dashboardJS - dashboard.jsGzipBytes,
 };
 console.log(JSON.stringify({ initial, dashboardBeforeNewsAndHeatmap: dashboard, limits: LIMITS, headroomBytes: headroom }, null, 2));

@@ -1,7 +1,7 @@
 import { getObservatoryAudioCore } from '../../utils/cosmicVision';
 
-const LANDING_NEAR_WAV_URL = '/audio/landing-voyage-near.wav';
-const LANDING_DEEP_WAV_URL = '/audio/landing-voyage-deep.wav';
+const LANDING_NEAR_WAV_URL = '/audio/landing-voyage-near.mp3';
+const LANDING_DEEP_WAV_URL = '/audio/landing-voyage-deep.mp3';
 const LANDING_GAIN = 0.15;
 
 let landingActive = false;

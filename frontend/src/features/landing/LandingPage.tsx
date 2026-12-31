@@ -108,22 +108,7 @@ export function LandingPage() {
       onMouseEnter={() => prefetchLocale(nextLocale)}
       onFocus={() => prefetchLocale(nextLocale)}
       aria-label={locale === 'tr' ? t('common.switchToEn') : t('common.switchToTr')}
-      style={{
-        position: 'fixed',
-        top: '1rem',
-        right: '1.1rem',
-        zIndex: 80,
-        padding: '0.28rem 0.62rem',
-        borderRadius: '999px',
-        border: '1px solid rgba(255,255,255,0.16)',
-        background: 'rgba(10,12,16,0.62)',
-        color: '#f3f4f6',
-        fontSize: '0.68rem',
-        fontWeight: 600,
-        letterSpacing: '0.06em',
-        backdropFilter: 'blur(8px)',
-        cursor: 'pointer',
-      }}
+      className="cm-static-locale-toggle"
     >
       {readyLocale === 'tr' ? 'TR' : 'EN'}
     </button> : null}

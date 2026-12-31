@@ -1,14 +1,14 @@
 import { useCallback, useEffect, useSyncExternalStore } from 'react';
 
-const DRONE_WAV_URL = '/audio/milky-way-observatory.wav';
-const CHIME_WAV_URL = '/audio/observatory-chime.wav';
-const NOTIFICATION_WAV_URL = '/audio/observatory-notification.wav';
-const HOVER_WAV_URL = '/audio/observatory-hover.wav';
-const TRANSITION_WAV_URL = '/audio/observatory-transition.wav';
-const DISPERSE_WAV_URL = '/audio/observatory-disperse.wav';
-const CUPRUM_CHIRP_WAV_URL = '/audio/cuprum-chirp.wav';
-const CUPRUM_TAP_WAV_URL = '/audio/cuprum-tap.wav';
-const CUPRUM_SPEAK_WAV_URL = '/audio/cuprum-speak.wav';
+const DRONE_WAV_URL = '/audio/milky-way-observatory.mp3';
+const CHIME_WAV_URL = '/audio/observatory-chime.mp3';
+const NOTIFICATION_WAV_URL = '/audio/observatory-notification.mp3';
+const HOVER_WAV_URL = '/audio/observatory-hover.mp3';
+const TRANSITION_WAV_URL = '/audio/observatory-transition.mp3';
+const DISPERSE_WAV_URL = '/audio/observatory-disperse.mp3';
+const CUPRUM_CHIRP_WAV_URL = '/audio/cuprum-chirp.mp3';
+const CUPRUM_TAP_WAV_URL = '/audio/cuprum-tap.mp3';
+const CUPRUM_SPEAK_WAV_URL = '/audio/cuprum-speak.mp3';
 
 const AUDIO_URLS = {
   drone: DRONE_WAV_URL,

@@ -33,7 +33,9 @@ const api = axios.create({
 // Request interceptor for logging
 api.interceptors.request.use(
   (config) => {
-    console.debug(`[API] ${config.method?.toUpperCase()} ${config.url}`);
+    if (import.meta.env.DEV) {
+      console.debug(`[API] ${config.method?.toUpperCase()} ${config.url}`);
+    }
     return config;
   },
   (error) => Promise.reject(error)
@@ -53,7 +55,7 @@ api.interceptors.response.use(
       status === 503
         ? 'Pipeline is currently running. Please try again in a few minutes.'
         : status === 404
-          ? 'Data not available. Please run the pipeline first (make seed && make train).'
+          ? 'Data not available yet. Please check back after the next refresh.'
           : `API Error: ${message}`
     );
 
@@ -125,7 +127,7 @@ export async function fetchMarketPrices(): Promise<MarketPricesResponse> {
  * Fetch TFT-ASRO deep learning analysis
  */
 export async function fetchTFTAnalysis(symbol: string = DEFAULT_COPPER_SYMBOL): Promise<TFTAnalysisResponse> {
-  const response = await api.get<TFTAnalysisResponse>(`/analysis/tft/${symbol}`);
+  const response = await api.get<TFTAnalysisResponse>(`/analysis/tft/${encodeURIComponent(symbol)}`);
   return response.data;
 }
 
@@ -226,12 +228,8 @@ export async function fetchLongTermOutlook(
 }
 
 /** Fetch the project taxonomy or the dynamic sector/industry heatmap. */
-export async function fetchMarketHeatmap(view: 'market' | 'themes' = 'market'): Promise<any> {
-  if (typeof document !== 'undefined') {
-    const root = document.documentElement;
-    root.dataset.heatmapRequestCount = String(Number(root.dataset.heatmapRequestCount || 0) + 1);
-  }
-  const response = await api.get('/market-heatmap', { params: { view } });
+export async function fetchMarketHeatmap(view: 'market' | 'themes' = 'market'): Promise<Record<string, unknown>> {
+  const response = await api.get<Record<string, unknown>>('/market-heatmap', { params: { view } });
   return response.data;
 }
 

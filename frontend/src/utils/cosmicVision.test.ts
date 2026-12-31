@@ -188,19 +188,19 @@ describe('cosmicVision Observatory Audio Engine', () => {
 
     // Clicking activates audio and plays the custom click chime WAV.
     expect(await playObservatoryChime()).toBe(true);
-    expect(spy.urlsFetched).toContain('/audio/observatory-chime.wav');
+    expect(spy.urlsFetched).toContain('/audio/observatory-chime.mp3');
     expect(spy.playedSources).toHaveLength(1);
 
-    // Notification sound stays separately callable and fetches observatory-notification.wav.
+    // Notification sound stays separately callable and fetches observatory-notification.mp3.
     expect(await playObservatoryNotification()).toBe(true);
-    expect(spy.urlsFetched).toContain('/audio/observatory-notification.wav');
+    expect(spy.urlsFetched).toContain('/audio/observatory-notification.mp3');
 
     // Chime inside 110ms cooldown is throttled cleanly.
     expect(await playObservatoryChime()).toBe(false);
 
     // Now that the user clicked, hovering plays the delicate cosmic hover WAV and respects 75ms cooldown.
     expect(await playObservatoryHover()).toBe(true);
-    expect(spy.urlsFetched).toContain('/audio/observatory-hover.wav');
+    expect(spy.urlsFetched).toContain('/audio/observatory-hover.mp3');
     expect(await playObservatoryHover()).toBe(false);
 
     vi.advanceTimersByTime(90);
@@ -232,7 +232,7 @@ describe('cosmicVision Observatory Audio Engine', () => {
 
     vi.advanceTimersByTime(100);
     expect(await playObservatoryHover()).toBe(true);
-    // Warm Fmaj9/Cmaj9 lowpass breath + highshelf attenuation matching milky-way-observatory.wav
+    // Warm Fmaj9/Cmaj9 lowpass breath + highshelf attenuation matching milky-way-observatory.mp3
     expect(spy.filtersCreated.some((f) => f.type === 'lowpass' && f.freq === 950)).toBe(true);
     expect(spy.filtersCreated.some((f) => f.type === 'highshelf' && f.freq === 2800)).toBe(true);
     expect(spy.oscFrequencies).toContain(196);
@@ -254,16 +254,16 @@ describe('cosmicVision Observatory Audio Engine', () => {
     } = await import('./cosmicVision');
 
     expect(await playObservatoryTransition()).toBe(true);
-    expect(spy.urlsFetched).toContain('/audio/observatory-transition.wav');
+    expect(spy.urlsFetched).toContain('/audio/observatory-transition.mp3');
 
     vi.advanceTimersByTime(150);
     expect(await playCuprumChirp()).toBe(true);
-    expect(spy.urlsFetched).toContain('/audio/cuprum-chirp.wav');
+    expect(spy.urlsFetched).toContain('/audio/cuprum-chirp.mp3');
 
     vi.advanceTimersByTime(150);
     expect(await playCuprumTap()).toBe(true);
-    expect(spy.urlsFetched).toContain('/audio/cuprum-tap.wav');
-    expect(spy.urlsFetched).not.toContain('/audio/milky-way-observatory.wav');
+    expect(spy.urlsFetched).toContain('/audio/cuprum-tap.mp3');
+    expect(spy.urlsFetched).not.toContain('/audio/milky-way-observatory.mp3');
 
     // data-cm-sound attributes route delegated clicks to Cuprum voices cleanly
     document.body.innerHTML = `
@@ -288,7 +288,7 @@ describe('cosmicVision Observatory Audio Engine', () => {
     stopObservatoryAmbient();
     vi.advanceTimersByTime(150);
     expect(await playCuprumTap()).toBe(false);
-    expect(spy.urlsFetched).not.toContain('/audio/milky-way-observatory.wav');
+    expect(spy.urlsFetched).not.toContain('/audio/milky-way-observatory.mp3');
 
     detach();
   });
@@ -315,7 +315,7 @@ describe('cosmicVision Observatory Audio Engine', () => {
     // First click unlocks audio & chimes
     activeBtn.dispatchEvent(new MouseEvent('click', { bubbles: true }));
     await vi.runAllTimersAsync();
-    expect(spy.urlsFetched).toContain('/audio/observatory-chime.wav');
+    expect(spy.urlsFetched).toContain('/audio/observatory-chime.mp3');
 
     const countAfterClick = spy.playedSources.length;
 
@@ -326,7 +326,7 @@ describe('cosmicVision Observatory Audio Engine', () => {
     Object.defineProperty(overEvent, 'buttons', { value: 0 });
     activeBtn.dispatchEvent(overEvent);
     await vi.runAllTimersAsync();
-    expect(spy.urlsFetched).toContain('/audio/observatory-hover.wav');
+    expect(spy.urlsFetched).toContain('/audio/observatory-hover.mp3');
     expect(spy.playedSources.length).toBe(countAfterClick + 1);
 
     vi.advanceTimersByTime(120);
@@ -374,10 +374,10 @@ describe('cosmicVision Observatory Audio Engine', () => {
     const { playObservatoryDisperse, playCuprumSpeakBlip } = await import('./cosmicVision');
 
     expect(await playObservatoryDisperse({ volume: 0.36 })).toBe(true);
-    expect(spy.urlsFetched).toContain('/audio/observatory-disperse.wav');
+    expect(spy.urlsFetched).toContain('/audio/observatory-disperse.mp3');
 
     expect(await playCuprumSpeakBlip({ pitchStep: 0 })).toBe(true);
-    expect(spy.urlsFetched).toContain('/audio/cuprum-speak.wav');
+    expect(spy.urlsFetched).toContain('/audio/cuprum-speak.mp3');
 
     vi.advanceTimersByTime(60);
     expect(await playCuprumSpeakBlip({ pitchStep: 3 })).toBe(true);
@@ -396,9 +396,9 @@ describe('cosmicVision Observatory Audio Engine', () => {
     } = await import('../features/landing/landingVoyageAudio');
 
     expect(await startLandingVoyageAudio()).toBe(true);
-    expect(spy.urlsFetched).toContain('/audio/landing-voyage-near.wav');
-    expect(spy.urlsFetched).toContain('/audio/landing-voyage-deep.wav');
-    expect(spy.urlsFetched).not.toContain('/audio/milky-way-observatory.wav');
+    expect(spy.urlsFetched).toContain('/audio/landing-voyage-near.mp3');
+    expect(spy.urlsFetched).toContain('/audio/landing-voyage-deep.mp3');
+    expect(spy.urlsFetched).not.toContain('/audio/milky-way-observatory.mp3');
 
     updateLandingVoyageScroll(0.55, 0.35);
     stopLandingVoyageAudio();

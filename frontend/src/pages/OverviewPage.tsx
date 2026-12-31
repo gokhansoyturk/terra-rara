@@ -6,10 +6,6 @@ import {
   useContext,
   useEffect,
   useMemo,
-  useRef,
-  useState,
-  type Dispatch,
-  type SetStateAction,
 } from 'react';
 import { useLocation, useOutletContext, useSearchParams } from 'react-router-dom';
 import { QueryClientContext } from '@tanstack/react-query';
@@ -28,25 +24,16 @@ import {
   type DeskCommandDetail,
   type DeskTabKey,
 } from '../features/dashboard/deskCommands';
-import {
-  fetchHistory,
-  fetchCommentary,
-  fetchTFTAnalysis,
-  fetchExplain,
-  fetchLivePrice,
-} from '../api';
 import { COPPER_INSTRUMENT, DEFAULT_COPPER_SYMBOL } from '../config/instruments';
-import type {
-  HistoryResponse,
-  CommentaryResponse,
-  TFTAnalysisResponse,
-  ExplainResponse,
-} from '../types';
 import {
+  useCommentary,
+  useExplain,
+  useHistory,
+  useLivePrice,
   useSentimentSummary,
+  useTFTAnalysis,
   useTftModelSummary,
 } from '../hooks/useQueries';
-import '../App.css';
 
 // Lazy-load secondary tab intelligence panels so initial 5D Desk bundle stays lean
 const HeatmapPanel = lazy(() =>
@@ -89,72 +76,6 @@ function parseTabParam(raw: string | null): DeskTabKey | null {
   return VALID_TABS.has(norm) ? norm : null;
 }
 
-function settle<T>(
-  res: PromiseSettledResult<T | null>,
-  setter: Dispatch<SetStateAction<T | null>>,
-  label: string,
-  silent: boolean,
-  errs: Record<string, string>,
-) {
-  if (res.status === 'fulfilled') setter((prev) => (isSamePayload(prev, res.value) ? prev : res.value));
-  else {
-    if (!silent) setter(null);
-    errs[label] = String(res.reason);
-  }
-}
-
-// O(1) structural/timestamp/boundary equality to avoid JSON.stringify on polls.
-function isSamePayload(previous: unknown, next: unknown): boolean {
-  if (previous === next) return true;
-  if (!previous || !next || typeof previous !== 'object' || typeof next !== 'object') return false;
-  const a = previous as Record<string, any>;
-  const b = next as Record<string, any>;
-  if (
-    a.generated_at !== b.generated_at ||
-    a.reference_price_date !== b.reference_price_date ||
-    a.current_price !== b.current_price ||
-    a.predicted_return !== b.predicted_return ||
-    a.primary_forecast_return !== b.primary_forecast_return ||
-    a.signal_state !== b.signal_state ||
-    a.volatility_stress?.regime !== b.volatility_stress?.regime ||
-    a.quality_state !== b.quality_state ||
-    a.model_state !== b.model_state ||
-    a.notes !== b.notes
-  ) return false;
-  const al = Array.isArray(a.data) ? a.data : null;
-  const bl = Array.isArray(b.data) ? b.data : null;
-  if (al?.length !== bl?.length || (al?.length && bl && (al[0]?.date !== bl[0]?.date || al[al.length - 1]?.date !== bl[bl.length - 1]?.date || al[al.length - 1]?.price !== bl[bl.length - 1]?.price))) return false;
-  if (a.top_influencers?.length !== b.top_influencers?.length || a.top_influencers?.[0]?.feature !== b.top_influencers?.[0]?.feature || a.top_influencers?.[0]?.importance !== b.top_influencers?.[0]?.importance) return false;
-  if (a.prediction?.weekly_return !== b.prediction?.weekly_return || a.prediction?.daily_forecasts?.length !== b.prediction?.daily_forecasts?.length) return false;
-  return a.attention?.series?.length === b.attention?.series?.length && a.variable_selection?.encoder?.length === b.variable_selection?.encoder?.length;
-}
-
-export type DeferredPanelKey = 'companion' | 'news' | 'map';
-export type DeferredPanelsState = Record<DeferredPanelKey, boolean>;
-export type DeferredPanelsEvent =
-  | { type: 'reveal'; key: DeferredPanelKey }
-  | { type: 'reveal-all' };
-
-export const INITIAL_DEFERRED_PANELS_STATE: DeferredPanelsState = {
-  companion: false,
-  news: false,
-  map: false,
-};
-
-export function advanceDeferredPanels(
-  state: DeferredPanelsState,
-  event: DeferredPanelsEvent,
-): DeferredPanelsState {
-  switch (event.type) {
-    case 'reveal':
-      if (state[event.key]) return state;
-      return { ...state, [event.key]: true };
-    case 'reveal-all':
-      if (state.companion && state.news && state.map) return state;
-      return { companion: true, news: true, map: true };
-  }
-}
-
 interface ShellOutletContext {
   openPalette?: () => void;
 }
@@ -170,124 +91,45 @@ export const OverviewPage = () => {
     return parseTabParam(searchParams.get('tab')) ?? resolveTabFromHash(location.hash) ?? 'desk';
   }, [location.hash, searchParams]);
 
-  const [isRefreshing, setIsRefreshing] = useState(false);
-  const coreInFlight = useRef(false);
-  const enrichInFlight = useRef(false);
-  const busyCount = useRef(0);
-  const [commentaryLoading, setCommentaryLoading] = useState(false);
-  const [tftAnalysis, setTftAnalysis] = useState<TFTAnalysisResponse | null>(null);
-  const [explain, setExplain] = useState<ExplainResponse | null>(null);
-  const [history, setHistory] = useState<HistoryResponse | null>(null);
-  const [commentary, setCommentary] = useState<CommentaryResponse | null>(null);
-  const [isInitialLoad, setIsInitialLoad] = useState(true);
-  const [loadErrors, setLoadErrors] = useState<Record<string, string>>({});
-  const [livePrice, setLivePrice] = useState<number | null>(null);
-  const [lastLiveUpdateAt, setLastLiveUpdateAt] = useState<Date | null>(null);
+  const historyQuery = useHistory(DEFAULT_COPPER_SYMBOL, 180);
+  const tftQuery = useTFTAnalysis(DEFAULT_COPPER_SYMBOL);
+  const explainQuery = useExplain(DEFAULT_COPPER_SYMBOL);
+  const commentaryQuery = useCommentary(DEFAULT_COPPER_SYMBOL);
+  const livePriceQuery = useLivePrice();
   const sentimentSummary = useSentimentSummary(7, 6);
   const tftSummary = useTftModelSummary(DEFAULT_COPPER_SYMBOL);
 
-  const setBusy = useCallback((delta: 1 | -1) => {
-    busyCount.current = Math.max(0, busyCount.current + delta);
-    setIsRefreshing(busyCount.current > 0);
-  }, []);
+  const history = historyQuery.data ?? null;
+  const tftAnalysis = tftQuery.data ?? null;
+  const explain = explainQuery.data ?? null;
+  const commentary = commentaryQuery.data ?? null;
+  const commentaryLoading = commentaryQuery.isLoading;
+  const isInitialLoad = (historyQuery.isLoading || tftQuery.isLoading) && !history && !tftAnalysis;
+  const isRefreshing =
+    historyQuery.isFetching ||
+    tftQuery.isFetching ||
+    explainQuery.isFetching ||
+    commentaryQuery.isFetching;
 
-  const loadCore = useCallback(async (silent = false) => {
-    if (coreInFlight.current) return;
-    coreInFlight.current = true;
-    setBusy(1);
-    try {
-      const [h, t] = await Promise.allSettled([
-        fetchHistory(DEFAULT_COPPER_SYMBOL, 180),
-        fetchTFTAnalysis(DEFAULT_COPPER_SYMBOL),
-      ]);
-      const errs: Record<string, string> = {};
-      settle(h, setHistory, 'history', silent, errs);
-      settle(t, setTftAnalysis, 'forecast', silent, errs);
-      setLoadErrors(({ history: _h, forecast: _t, ...rest }) => ({ ...rest, ...errs }));
-      setIsInitialLoad(false);
-    } finally {
-      setBusy(-1);
-      coreInFlight.current = false;
-    }
-  }, [setBusy]);
+  const livePriceRaw = livePriceQuery.data?.price;
+  const livePrice =
+    typeof livePriceRaw === 'number' && Number.isFinite(livePriceRaw) ? livePriceRaw : null;
+  const lastLiveUpdateAt = useMemo(
+    () =>
+      livePrice !== null && livePriceQuery.dataUpdatedAt > 0
+        ? new Date(livePriceQuery.dataUpdatedAt)
+        : null,
+    [livePrice, livePriceQuery.dataUpdatedAt],
+  );
 
-  const loadEnrichment = useCallback(async (silent = false) => {
-    if (enrichInFlight.current) return;
-    enrichInFlight.current = true;
-    setBusy(1);
-    try {
-      const [e] = await Promise.allSettled([
-        fetchExplain(DEFAULT_COPPER_SYMBOL),
-      ]);
-      const errs: Record<string, string> = {};
-      settle(e, setExplain, 'explain', silent, errs);
-      setLoadErrors(({ explain: _e, ...rest }) => ({ ...rest, ...errs }));
-    } finally {
-      setBusy(-1);
-      enrichInFlight.current = false;
-    }
-  }, [setBusy]);
-
-  const loadCommentary = useCallback(async () => {
-    setCommentaryLoading(true);
-    try {
-      const data = await fetchCommentary(DEFAULT_COPPER_SYMBOL);
-      setCommentary(data);
-      setLoadErrors((previous) => {
-        const next = { ...previous };
-        delete next.commentary;
-        return next;
-      });
-    } catch (err) {
-      setCommentary(null);
-      setLoadErrors((previous) => ({ ...previous, commentary: String(err) }));
-    } finally {
-      setCommentaryLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    void loadCore(false);
-    void loadEnrichment(false);
-  }, [loadCore, loadEnrichment]);
-
-  useEffect(() => {
-    const coreInterval = window.setInterval(() => {
-      if (!document.hidden) void loadCore(true);
-    }, 60000);
-    const enrichmentInterval = window.setInterval(() => {
-      if (!document.hidden) void loadEnrichment(true);
-    }, 300000);
-    return () => {
-      window.clearInterval(coreInterval);
-      window.clearInterval(enrichmentInterval);
-    };
-  }, [loadCore, loadEnrichment]);
-
-  // Live price snapshot polling
-  useEffect(() => {
-    const fetchSnapshot = async () => {
-      try {
-        const payload = await fetchLivePrice();
-        if (typeof payload.price === 'number' && Number.isFinite(payload.price)) {
-          setLivePrice(payload.price);
-          setLastLiveUpdateAt(new Date());
-        }
-      } catch {
-        // Best-effort polling.
-      }
-    };
-
-    void fetchSnapshot();
-    const id = window.setInterval(() => void fetchSnapshot(), 120000);
-    return () => {
-      window.clearInterval(id);
-    };
-  }, []);
-
-  useEffect(() => {
-    void loadCommentary();
-  }, [loadCommentary]);
+  const loadErrors = useMemo(() => {
+    const errs: Record<string, string> = {};
+    if (historyQuery.error) errs.history = String(historyQuery.error);
+    if (tftQuery.error) errs.forecast = String(tftQuery.error);
+    if (explainQuery.error) errs.explain = String(explainQuery.error);
+    if (commentaryQuery.error) errs.commentary = String(commentaryQuery.error);
+    return errs;
+  }, [historyQuery.error, tftQuery.error, explainQuery.error, commentaryQuery.error]);
 
   const handleTabChange = useCallback((nextTab: DeskTabKey) => {
     void playObservatoryChime({ volume: 0.28 });
@@ -303,13 +145,16 @@ export const OverviewPage = () => {
 
   const handleManualRefresh = useCallback(() => {
     void playObservatoryChime({ volume: 0.35 });
-    void loadCore(true);
-    void loadEnrichment(true);
-    void loadCommentary();
     if (queryClient) {
       void queryClient.invalidateQueries();
+    } else {
+      void historyQuery.refetch();
+      void tftQuery.refetch();
+      void explainQuery.refetch();
+      void commentaryQuery.refetch();
+      void livePriceQuery.refetch();
     }
-  }, [loadCommentary, loadCore, loadEnrichment, queryClient]);
+  }, [queryClient, historyQuery, tftQuery, explainQuery, commentaryQuery, livePriceQuery]);
 
   const handleOpenPalette = useCallback(() => {
     if (outletCtx?.openPalette) {

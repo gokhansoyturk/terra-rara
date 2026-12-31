@@ -616,8 +616,8 @@ export const HeatmapPanel: React.FC = () => {
           {isError && !hasContent ? (
             <ViewState kind="error" title={t('heatmap.loadErrorTitle')} description={t('heatmap.loadErrorDesc')} action={<RefreshButton onClick={() => refetch()} busy={isFetching} label={t('heatmap.retry')}/>} compact/>
           ) : !hasContent ? (
-            <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 text-sm text-slate-500">
-              {(isLoading || meta.refresh_in_progress) && <span className="h-6 w-6 animate-spin rounded-full border-2 border-slate-700 border-t-copper-400" />}
+            <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 text-sm text-[var(--cm-muted)]">
+              {(isLoading || meta.refresh_in_progress) && <span className="h-6 w-6 animate-spin rounded-full border-2 border-[var(--cm-border-strong)] border-t-copper-400" />}
               <span>{isLoading || meta.refresh_in_progress ? t('heatmap.preparingSnapshot') : t('heatmap.noFilterMatch')}</span>
             </div>
           ) : (
@@ -625,15 +625,15 @@ export const HeatmapPanel: React.FC = () => {
               {focusedPath.length > 0 && (
                 <nav
                   aria-label={t('heatmap.breadcrumbAria')}
-                  className="absolute left-3 top-3 z-20 flex max-w-[calc(100%-1.5rem)] items-center gap-1 overflow-x-auto rounded-md border border-slate-700/80 bg-slate-950/90 px-2 py-1 text-xs text-slate-300 shadow backdrop-blur"
+                  className="absolute left-3 top-3 z-20 flex max-w-[calc(100%-1.5rem)] items-center gap-1 overflow-x-auto rounded-md border border-[var(--cm-border-strong)] bg-[var(--cm-surface)] px-2 py-1 text-xs text-[var(--cm-text)] shadow backdrop-blur"
                 >
-                  <button type="button" className="shrink-0 hover:text-white" onClick={() => setFocusedPath([])}>{t('heatmap.market')}</button>
+                  <button type="button" className="shrink-0 hover:text-[var(--cm-copper)]" onClick={() => setFocusedPath([])}>{t('heatmap.market')}</button>
                   {focusedPath.map((entry, index) => (
                     <React.Fragment key={entry.id}>
-                      <span aria-hidden="true" className="text-slate-600">/</span>
+                      <span aria-hidden="true" className="text-[var(--cm-muted)]">/</span>
                       <button
                         type="button"
-                        className="shrink-0 hover:text-white"
+                        className="shrink-0 hover:text-[var(--cm-copper)]"
                         aria-current={index === focusedPath.length - 1 ? 'page' : undefined}
                         onClick={() => setFocusedPath((current) => current.slice(0, index + 1))}
                       >

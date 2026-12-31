@@ -23,6 +23,8 @@ const hooks = vi.hoisted(() => ({
 
 const loadingResult = () => ({
   data: undefined,
+  error: null,
+  dataUpdatedAt: 0,
   isLoading: true,
   isFetching: true,
   isError: false,
@@ -34,6 +36,11 @@ vi.mock('./hooks/useQueries', () => ({
   useBacktestReport: () => hooks.validation(),
   useSystemStatus: () => hooks.health(),
   useSentimentSummary: () => hooks.sentiment(),
+  useHistory: () => loadingResult(),
+  useTFTAnalysis: () => loadingResult(),
+  useExplain: () => loadingResult(),
+  useCommentary: () => loadingResult(),
+  useLivePrice: () => loadingResult(),
   useLongTermOutlook: () => ({
     data: undefined,
     isLoading: false,

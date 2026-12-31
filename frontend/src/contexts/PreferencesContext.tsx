@@ -84,6 +84,10 @@ function applyThemeToDocument(theme: ThemeId) {
   if (meta) {
     meta.content = theme === 'paper' ? 'light' : 'dark';
   }
+  const themeColor = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
+  if (themeColor) {
+    themeColor.content = theme === 'paper' ? '#faf9f5' : '#060a11';
+  }
 }
 
 function applyLocaleToDocument(locale: Locale) {

@@ -476,7 +476,7 @@ export function LogoTransitionProvider({ children }: { children: ReactNode }) {
       </Suspense>
       <div className="cm-logo-transition__glow" aria-hidden="true"/>
       <div className="cm-logo-transition__mark" aria-hidden="true"><BrandMark size={LOGO_SIZE} variant="primary"/></div>
-      <span className="sr-only">Opening CopperMind workspace</span>
+      <span className="sr-only">{t('logo.openingWorkspace')}</span>
     </div>}
   </TransitionContext.Provider>;
 }

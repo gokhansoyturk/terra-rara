@@ -402,6 +402,16 @@ export const EN_MESSAGES = {
   'reliability.diagNoteOne': '{count} diagnostic note',
   'reliability.diagNoteOther': '{count} diagnostic notes',
   'reliability.metricsErr': 'Model metrics could not be refreshed.',
+  'reliability.warnT1Sharpe': 'T+1 diagnostic Sharpe {val} < -0.30',
+  'reliability.warnTailCapture': 'Weekly tail capture {pct}% < 30%',
+  'logo.openingWorkspace': 'Opening CopperMind workspace',
+  'lt.modelRidgeMacro': 'Ridge Macro',
+  'lt.modelMacroRidge': 'Macro Ridge',
+  'lt.modelDampedTheta': 'Damped Theta',
+  'lt.modelSignMag': 'Sign×Mag',
+  'lt.valMaeNaive': 'MAE/Naive',
+  'lt.valMagRatio': 'MagR',
+  'lt.valSizedSharpe': 'Sized Sh',
 
   // Skeletons
   'skeleton.loadingOverview': 'Loading copper market overview',

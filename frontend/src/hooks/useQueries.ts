@@ -1,16 +1,16 @@
 import { useQuery } from '@tanstack/react-query';
 import { 
   fetchHealth, 
-  fetchConsensusSignal, 
   fetchTftModelSummary, 
   fetchLatestBacktest, 
   fetchLongTermOutlook,
   fetchMarketHeatmap,
   fetchHeatmapCategoryContext,
-  fetchAnalysis,
   fetchHistory,
   fetchTFTAnalysis,
+  fetchExplain,
   fetchCommentary,
+  fetchLivePrice,
   fetchSentimentSummary,
 } from '../api';
 import { DEFAULT_COPPER_SYMBOL } from '../config/instruments';
@@ -23,11 +23,53 @@ export function useSystemStatus() {
   });
 }
 
-export function useConsensusSignal(symbol: string = DEFAULT_COPPER_SYMBOL) {
+export function useHistory(symbol: string = DEFAULT_COPPER_SYMBOL, days: number = 180) {
   return useQuery({
-    queryKey: ['consensus-signal', symbol],
-    queryFn: () => fetchConsensusSignal(symbol),
-    refetchInterval: 300000, // 5 minutes
+    queryKey: ['history', symbol, days],
+    queryFn: () => fetchHistory(symbol, days),
+    refetchInterval: 60_000,
+    refetchIntervalInBackground: false,
+    refetchOnWindowFocus: false,
+  });
+}
+
+export function useTFTAnalysis(symbol: string = DEFAULT_COPPER_SYMBOL) {
+  return useQuery({
+    queryKey: ['tft-analysis', symbol],
+    queryFn: () => fetchTFTAnalysis(symbol),
+    refetchInterval: 60_000,
+    refetchIntervalInBackground: false,
+    refetchOnWindowFocus: false,
+  });
+}
+
+export function useExplain(symbol: string = DEFAULT_COPPER_SYMBOL) {
+  return useQuery({
+    queryKey: ['explain', symbol],
+    queryFn: () => fetchExplain(symbol),
+    refetchInterval: 300_000,
+    refetchIntervalInBackground: false,
+    refetchOnWindowFocus: false,
+  });
+}
+
+export function useCommentary(symbol: string = DEFAULT_COPPER_SYMBOL) {
+  return useQuery({
+    queryKey: ['commentary', symbol],
+    queryFn: () => fetchCommentary(symbol),
+    refetchInterval: 300_000,
+    refetchIntervalInBackground: false,
+    refetchOnWindowFocus: false,
+  });
+}
+
+export function useLivePrice() {
+  return useQuery({
+    queryKey: ['live-price'],
+    queryFn: fetchLivePrice,
+    refetchInterval: 120_000,
+    refetchIntervalInBackground: false,
+    refetchOnWindowFocus: false,
   });
 }
 
@@ -115,37 +157,5 @@ export function useSentimentSummary(days: number = 7, recentLimit: number = 6) {
   });
 }
 
-// Additional wrappers for Overview
-export function useOverviewData(symbol: string = DEFAULT_COPPER_SYMBOL) {
-  const analysisQuery = useQuery({
-    queryKey: ['analysis', symbol],
-    queryFn: () => fetchAnalysis(symbol),
-    refetchInterval: 60000,
-  });
-
-  const historyQuery = useQuery({
-    queryKey: ['history', symbol],
-    queryFn: () => fetchHistory(symbol, 180),
-    refetchInterval: 300000,
-  });
-
-  const tftAnalysisQuery = useQuery({
-    queryKey: ['tft-analysis', symbol],
-    queryFn: () => fetchTFTAnalysis(symbol),
-    refetchInterval: 60000,
-  });
-  
-  const commentaryQuery = useQuery({
-    queryKey: ['commentary', symbol],
-    queryFn: () => fetchCommentary(symbol),
-    enabled: !!analysisQuery.data,
-    refetchInterval: 60000,
-  });
-
-  return {
-    analysis: analysisQuery,
-    history: historyQuery,
-    tftAnalysis: tftAnalysisQuery,
-    commentary: commentaryQuery,
-  };
-}
+// Removed unused useOverviewData / useConsensusSignal helpers in favor of
+// focused per-resource hooks above.

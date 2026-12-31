@@ -256,14 +256,14 @@ const HeatmapCategoryPanel = memo(forwardRef<HeatmapCategoryPanelHandle, Props>(
     <aside
       ref={panelRef}
       style={style}
-      className="flex flex-col overflow-hidden rounded-lg border border-copper-400/40 bg-slate-950 text-slate-100 shadow-2xl"
+      className="flex flex-col overflow-hidden rounded-lg border border-copper-400/40 bg-[var(--cm-surface)] text-[var(--cm-text)] shadow-2xl"
       onPointerEnter={onPointerEnter}
       onPointerLeave={onPointerLeave}
       aria-label={t('heatmap.categoryDetailsAria', { name: localizedCategoryName })}
     >
-      <header className={`flex items-center justify-between gap-2 border-b border-white/10 ${isSheet ? 'min-h-7 px-2.5 py-0.5' : 'min-h-7 px-2.5 py-1'}`} title={pinned ? t('heatmap.pinnedCategory') : undefined}>
+      <header className={`flex items-center justify-between gap-2 border-b border-[var(--cm-border)] ${isSheet ? 'min-h-7 px-2.5 py-0.5' : 'min-h-7 px-2.5 py-1'}`} title={pinned ? t('heatmap.pinnedCategory') : undefined}>
         <div className="min-w-0 flex-1">
-          <h3 className="truncate text-[11px] font-semibold tracking-wide text-slate-200">{heading}</h3>
+          <h3 className="truncate text-[11px] font-semibold tracking-wide text-[var(--cm-text)]">{heading}</h3>
         </div>
         {isInteractive && (
           <div className="flex shrink-0 items-center gap-1">
@@ -272,7 +272,7 @@ const HeatmapCategoryPanel = memo(forwardRef<HeatmapCategoryPanelHandle, Props>(
                 type="button"
                 onClick={onDrillDown}
                 aria-label={t('heatmap.drillIntoAria', { name: localizedCategoryName })}
-                className="rounded border border-copper-400/35 bg-copper-500/10 px-1.5 py-0.5 text-[10px] font-medium text-copper-300 transition hover:border-copper-400/60 hover:bg-copper-500/20 hover:text-white"
+                className="rounded border border-copper-400/35 bg-copper-500/10 px-1.5 py-0.5 text-[10px] font-medium text-[var(--cm-copper)] transition hover:border-copper-400/60 hover:bg-copper-500/20"
               >
                 {t('heatmap.focusBtn')}
               </button>
@@ -281,7 +281,7 @@ const HeatmapCategoryPanel = memo(forwardRef<HeatmapCategoryPanelHandle, Props>(
               type="button"
               onClick={onClose}
               aria-label={t('heatmap.closeDetailsAria')}
-              className={`inline-grid place-items-center rounded leading-none text-slate-400 transition hover:bg-white/10 hover:text-white ${isSheet ? 'h-7 w-7 text-sm' : 'h-5 w-5 text-xs'}`}
+              className={`inline-grid place-items-center rounded leading-none text-[var(--cm-muted)] transition hover:bg-[var(--cm-surface-raised)] hover:text-[var(--cm-text)] ${isSheet ? 'h-7 w-7 text-sm' : 'h-5 w-5 text-xs'}`}
             >
               ×
             </button>
@@ -295,54 +295,54 @@ const HeatmapCategoryPanel = memo(forwardRef<HeatmapCategoryPanelHandle, Props>(
             href={visibleNews.url || undefined}
             target={visibleNews.url ? '_blank' : undefined}
             rel="noopener noreferrer"
-            className="block border-b border-white/10 bg-white/[0.025] px-2.5 py-1 hover:bg-white/[0.045]"
+            className="block border-b border-[var(--cm-border)] bg-[var(--cm-surface-subtle)] px-2.5 py-1 hover:bg-[var(--cm-surface-raised)]"
           >
-            <div className="flex items-center gap-2 text-[9px] leading-none text-slate-500">
+            <div className="flex items-center gap-2 text-[9px] leading-none text-[var(--cm-muted)]">
               <span>{visibleNews.publishedAt ? fmt.localDate(visibleNews.publishedAt) : t('common.recent')}</span>
-              {visibleNews.publisher && <span className="truncate text-slate-600">· {visibleNews.publisher}</span>}
-              {visibleNews.sentiment && <span className="ml-auto shrink-0 text-copper-300">{localizeSentimentLabel(visibleNews.sentiment, readyLocale, t)}</span>}
+              {visibleNews.publisher && <span className="truncate opacity-80">· {visibleNews.publisher}</span>}
+              {visibleNews.sentiment && <span className="ml-auto shrink-0 text-[var(--cm-copper)]">{localizeSentimentLabel(visibleNews.sentiment, readyLocale, t)}</span>}
             </div>
-            <p className="mt-0.5 line-clamp-1 text-[10.5px] leading-[1.25] text-slate-300">{visibleNewsText}</p>
+            <p className="mt-0.5 line-clamp-1 text-[10.5px] leading-[1.25] text-[var(--cm-text)]">{visibleNewsText}</p>
           </a>
         )
       ) : (
         <div
           data-testid="category-news-slot"
-          className={`shrink-0 overflow-hidden border-b border-white/10 ${visibleNews ? 'h-[44px]' : context ? 'h-[24px]' : 'h-[38px]'}`}
+          className={`shrink-0 overflow-hidden border-b border-[var(--cm-border)] ${visibleNews ? 'h-[44px]' : context ? 'h-[24px]' : 'h-[38px]'}`}
         >
           {visibleNews ? (
             <a
               href={visibleNews.url || undefined}
               target={visibleNews.url ? '_blank' : undefined}
               rel="noopener noreferrer"
-              className="block h-full bg-white/[0.025] px-2.5 py-1 hover:bg-white/[0.045]"
+              className="block h-full bg-[var(--cm-surface-subtle)] px-2.5 py-1 hover:bg-[var(--cm-surface-raised)]"
             >
-              <div className="flex items-center gap-1.5 text-[9px] leading-none text-slate-500">
+              <div className="flex items-center gap-1.5 text-[9px] leading-none text-[var(--cm-muted)]">
                 <span>{visibleNews.publishedAt ? fmt.localDate(visibleNews.publishedAt) : t('common.recent')}</span>
-                {visibleNews.publisher && <span className="truncate text-slate-600">· {visibleNews.publisher}</span>}
-                {visibleNews.sentiment && <span className="ml-auto shrink-0 text-copper-300">{localizeSentimentLabel(visibleNews.sentiment, readyLocale, t)}</span>}
+                {visibleNews.publisher && <span className="truncate opacity-80">· {visibleNews.publisher}</span>}
+                {visibleNews.sentiment && <span className="ml-auto shrink-0 text-[var(--cm-copper)]">{localizeSentimentLabel(visibleNews.sentiment, readyLocale, t)}</span>}
               </div>
-              <p className="mt-0.5 line-clamp-2 text-[10.5px] leading-[1.25] text-slate-300">{visibleNewsText}</p>
+              <p className="mt-0.5 line-clamp-2 text-[10.5px] leading-[1.25] text-[var(--cm-text)]">{visibleNewsText}</p>
             </a>
           ) : context ? (
-            <div className="flex h-full items-center gap-1.5 bg-white/[0.018] px-2.5 text-[10px] text-slate-500" role="status">
-              <span aria-hidden="true" className="text-copper-400">✧</span>
+            <div className="flex h-full items-center gap-1.5 bg-[var(--cm-surface-subtle)] px-2.5 text-[10px] text-[var(--cm-muted)]" role="status">
+              <span aria-hidden="true" className="text-[var(--cm-copper)]">✧</span>
               <span className="truncate">{t('heatmap.noRecentNews', { name: activeLeaf ? activeLeaf.name : localizedCategoryName })}</span>
             </div>
           ) : (
-            <div aria-hidden="true" className="flex h-full flex-col justify-center gap-1.5 bg-white/[0.018] px-2.5 py-1">
-              <span className="h-1.5 w-20 rounded bg-white/10" />
-              <span className="h-2 w-4/5 rounded bg-white/[0.06]" />
+            <div aria-hidden="true" className="flex h-full flex-col justify-center gap-1.5 bg-[var(--cm-surface-subtle)] px-2.5 py-1">
+              <span className="h-1.5 w-20 rounded bg-[var(--cm-border-strong)]" />
+              <span className="h-2 w-4/5 rounded bg-[var(--cm-border)]" />
             </div>
           )}
         </div>
       )}
 
       {activeLeaf && (
-        <div className={`grid grid-cols-[minmax(0,1fr)_64px_52px_54px] items-center gap-1.5 border-b border-white/10 bg-white/[0.045] px-2.5 ${isSheet ? 'py-1' : 'py-1.5'}`} data-testid="selected-stock">
+        <div className={`grid grid-cols-[minmax(0,1fr)_64px_52px_54px] items-center gap-1.5 border-b border-[var(--cm-border)] bg-[var(--cm-surface-raised)] px-2.5 ${isSheet ? 'py-1' : 'py-1.5'}`} data-testid="selected-stock">
           <div className="min-w-0">
-            <strong className={`block truncate font-bold leading-none tracking-wide text-white ${isSheet ? 'text-xs' : 'text-[13px]'}`}>{activeLeaf.name}</strong>
-            <span className="mt-0.5 block truncate text-[9px] leading-none text-slate-400" title={activeLeaf.shortName || activeLeaf.instrumentType || t('heatmap.instrument')}>{activeLeaf.shortName || activeLeaf.instrumentType || t('heatmap.instrument')}</span>
+            <strong className={`block truncate font-bold leading-none tracking-wide text-[var(--cm-text)] ${isSheet ? 'text-xs' : 'text-[13px]'}`}>{activeLeaf.name}</strong>
+            <span className="mt-0.5 block truncate text-[9px] leading-none text-[var(--cm-muted)]" title={activeLeaf.shortName || activeLeaf.instrumentType || t('heatmap.instrument')}>{activeLeaf.shortName || activeLeaf.instrumentType || t('heatmap.instrument')}</span>
           </div>
           <Sparkline values={activeLeaf.sparkline} positive={(activeLeaf.changePercent || 0) >= 0} width={64} height={isSheet ? 16 : 20} />
           <div className="text-right font-mono text-xs tabular-nums text-slate-100">{activeLeaf.price == null ? '—' : fmt.num(activeLeaf.price, activeLeaf.price < 10 ? 3 : 2, { useGrouping: false })}</div>

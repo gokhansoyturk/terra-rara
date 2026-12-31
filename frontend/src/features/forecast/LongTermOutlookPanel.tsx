@@ -898,17 +898,17 @@ export function LongTermOutlookPanel({
                 </div>
                 {hasActiveSignMag ? (
                   <div>
-                    <span>Sign×Mag ({fmt.pct(comp.sign_magnitude_weight ?? 0, 0)})</span>
+                    <span>{t('lt.modelSignMag')} ({fmt.pct(comp.sign_magnitude_weight ?? 0, 0)})</span>
                     <strong className="cm-tabular">{formatSignedDecimalReturn(comp.sign_magnitude_return)}</strong>
                   </div>
                 ) : comp.macro_ridge_weight > 0.01 ? (
                   <div>
-                    <span>Ridge Macro ({fmt.pct(comp.macro_ridge_weight, 0)})</span>
+                    <span>{t('lt.modelRidgeMacro')} ({fmt.pct(comp.macro_ridge_weight, 0)})</span>
                     <strong className="cm-tabular">{formatSignedDecimalReturn(comp.macro_ridge_return)}</strong>
                   </div>
                 ) : (
                   <div>
-                    <span>Damped Theta ({fmt.pct(comp.theta_weight, 0)})</span>
+                    <span>{t('lt.modelDampedTheta')} ({fmt.pct(comp.theta_weight, 0)})</span>
                     <strong className="cm-tabular">{formatSignedDecimalReturn(comp.theta_damped_return)}</strong>
                   </div>
                 )}
@@ -928,11 +928,11 @@ export function LongTermOutlookPanel({
             ) : (
               <>
                 <div>
-                  <span>Macro Ridge ({fmt.pct(comp.macro_ridge_weight, 0)})</span>
+                  <span>{t('lt.modelMacroRidge')} ({fmt.pct(comp.macro_ridge_weight, 0)})</span>
                   <strong className="cm-tabular">{formatSignedDecimalReturn(comp.macro_ridge_return)}</strong>
                 </div>
                 <div>
-                  <span>Damped Theta ({fmt.pct(comp.theta_weight, 0)})</span>
+                  <span>{t('lt.modelDampedTheta')} ({fmt.pct(comp.theta_weight, 0)})</span>
                   <strong className="cm-tabular">{formatSignedDecimalReturn(comp.theta_damped_return)}</strong>
                 </div>
                 <div>
@@ -954,13 +954,13 @@ export function LongTermOutlookPanel({
                   ann: Math.round(activeValidation.annualisation),
                 })}
               </span>
-              <span>MAE/Naive <strong>{fmt.num(activeValidation.mae_vs_naive_zero, 3)}</strong></span>
+              <span>{t('lt.valMaeNaive')} <strong>{fmt.num(activeValidation.mae_vs_naive_zero, 3)}</strong></span>
               {finite(activeValidation.magnitude_ratio) && (
-                <span>MagR <strong>{fmt.num(activeValidation.magnitude_ratio, 2)}</strong></span>
+                <span>{t('lt.valMagRatio')} <strong>{fmt.num(activeValidation.magnitude_ratio, 2)}</strong></span>
               )}
               <span>Sharpe <strong>{fmt.num(activeValidation.sharpe_ratio, 2)}</strong></span>
               {finite(activeValidation.sized_sharpe_ratio) && (
-                <span>Sized Sh <strong>{fmt.num(activeValidation.sized_sharpe_ratio, 2)}</strong></span>
+                <span>{t('lt.valSizedSharpe')} <strong>{fmt.num(activeValidation.sized_sharpe_ratio, 2)}</strong></span>
               )}
               {finite(activeValidation.crps_skill) && (
                 <span>CRPS <strong>{fmt.pct(activeValidation.crps_skill, 1, { signed: true })}</strong></span>
