@@ -3,7 +3,10 @@ import ReactDOM from 'react-dom/client';
 import App from './App.tsx';
 import { detectInitialLocale } from './contexts/PreferencesContext';
 import { loadLocale } from './i18n/translations';
+import { installChunkRecoveryListeners } from './utils/chunkRecovery';
 import './App.css';
+
+installChunkRecoveryListeners();
 
 function renderApp() {
   ReactDOM.createRoot(document.getElementById('root')!).render(

@@ -532,79 +532,97 @@ export function LongTermOutlookPanel({
             })}
           >
             <div className="cm-lt-ladder__track" aria-hidden="true">
-              <div className="cm-lt-ladder__zones">
-                <div className="cm-lt-ladder__zone cm-lt-ladder__zone--buy" style={{ width: `${buyWidthPct.toFixed(1)}%` }}>
+              {/* Top Pin Lane: pure geometry (colors, trail, bridge, dots) — zero text inside */}
+              <div className="cm-lt-ladder__pin-lane">
+                <div className="cm-lt-ladder__zones">
+                  <div className="cm-lt-ladder__zone cm-lt-ladder__zone--buy" style={{ width: `${buyWidthPct.toFixed(1)}%` }} />
+                  <div className="cm-lt-ladder__zone cm-lt-ladder__zone--balance" style={{ width: `${balWidthPct.toFixed(1)}%` }} />
+                  <div className="cm-lt-ladder__zone cm-lt-ladder__zone--sell" style={{ width: `${sellWidthPct.toFixed(1)}%` }} />
+                </div>
+
+                {ghostPinPct !== null && prevState && (
+                  <>
+                    <div
+                      className="cm-lt-ladder__ghost-trail"
+                      style={{
+                        left: `${Math.min(ghostPinPct, spotPinPct).toFixed(2)}%`,
+                        width: `${Math.abs(spotPinPct - ghostPinPct).toFixed(2)}%`,
+                      }}
+                    />
+                    <div
+                      className="cm-lt-ladder__pin cm-lt-ladder__pin--ghost"
+                      style={{ left: `${ghostPinPct.toFixed(2)}%` }}
+                      data-testid="lt-ghost-pin"
+                      title={`${t('lt.prevPin')} ${formatPrice(prevState.reference_price)}${prevState.as_of_date ? ` (${prevState.as_of_date})` : ''}`}
+                    >
+                      <div className="cm-lt-ladder__ghost-dot" />
+                    </div>
+                  </>
+                )}
+
+                {bridgeWidthPct >= 1 && (
+                  <div
+                    className={clsx('cm-lt-ladder__bridge', `cm-lt-ladder__bridge--${ladderMode}`)}
+                    style={{
+                      left: `${bridgeLeftPct.toFixed(2)}%`,
+                      width: `${bridgeWidthPct.toFixed(2)}%`,
+                    }}
+                  />
+                )}
+
+                <div
+                  className="cm-lt-ladder__pin cm-lt-ladder__pin--target"
+                  style={{ left: `${targetPinPct.toFixed(2)}%` }}
+                >
+                  <div className="cm-lt-ladder__target-diamond" />
+                </div>
+
+                <div
+                  className="cm-lt-ladder__pin cm-lt-ladder__pin--spot"
+                  style={{ left: `${spotPinPct.toFixed(2)}%` }}
+                  title={`${t('lt.originAnchor')} ${formatPrice(spotPx)}${data.as_of_date ? ` (${data.as_of_date})` : ''}`}
+                >
+                  <div className={clsx('cm-lt-ladder__spot-dot', `cm-lt-ladder__spot-dot--${ladderMode}`)} />
+                  <span
+                    className={clsx(
+                      'cm-lt-ladder__pin-label cm-lt-ladder__pin-label--spot cm-tabular',
+                      `is-${ladderMode}`,
+                      pinEdgeClass(spotPinPct),
+                    )}
+                  >
+                    {t('lt.originPin')} {formatPrice(spotPx)}
+                  </span>
+                </div>
+              </div>
+
+              {/* Bottom Label Lane: proportional zone labels separated from pin geometry */}
+              <div className="cm-lt-ladder__label-lane">
+                <div className="cm-lt-ladder__zone-label cm-lt-ladder__zone-label--buy" style={{ width: `${buyWidthPct.toFixed(1)}%` }}>
                   {buyWidthPct >= 22 ? t('lt.zoneBuy') : null}
                 </div>
-                <div className="cm-lt-ladder__zone cm-lt-ladder__zone--balance" style={{ width: `${balWidthPct.toFixed(1)}%` }}>
+                <div className="cm-lt-ladder__zone-label cm-lt-ladder__zone-label--balance" style={{ width: `${balWidthPct.toFixed(1)}%` }}>
                   {balWidthPct >= 22 ? t('lt.zoneBalance') : null}
                 </div>
-                <div className="cm-lt-ladder__zone cm-lt-ladder__zone--sell" style={{ width: `${sellWidthPct.toFixed(1)}%` }}>
+                <div className="cm-lt-ladder__zone-label cm-lt-ladder__zone-label--sell" style={{ width: `${sellWidthPct.toFixed(1)}%` }}>
                   {sellWidthPct >= 22 ? t('lt.zoneOverextended') : null}
                 </div>
               </div>
 
-              {ghostPinPct !== null && prevState && (
-                <>
-                  <div
-                    className="cm-lt-ladder__ghost-trail"
-                    style={{
-                      left: `${Math.min(ghostPinPct, spotPinPct).toFixed(2)}%`,
-                      width: `${Math.abs(spotPinPct - ghostPinPct).toFixed(2)}%`,
-                    }}
-                  />
-                  <div
-                    className="cm-lt-ladder__pin cm-lt-ladder__pin--ghost"
-                    style={{ left: `${ghostPinPct.toFixed(2)}%` }}
-                    data-testid="lt-ghost-pin"
-                    title={`${t('lt.prevPin')} ${formatPrice(prevState.reference_price)}${prevState.as_of_date ? ` (${prevState.as_of_date})` : ''}`}
-                  >
-                    <div className="cm-lt-ladder__ghost-dot" />
-                    {showGhostLabel && (
-                      <span className={clsx('cm-lt-ladder__pin-label cm-lt-ladder__pin-label--ghost cm-tabular', pinEdgeClass(ghostPinPct))}>
-                        {t('lt.prevPin')} {formatPrice(prevState.reference_price)}
-                      </span>
-                    )}
-                  </div>
-                </>
+              {/* Lower price callouts anchored cleanly underneath the two-lane bar */}
+              {ghostPinPct !== null && prevState && showGhostLabel && (
+                <span
+                  className={clsx('cm-lt-ladder__callout cm-lt-ladder__callout--ghost cm-tabular', pinEdgeClass(ghostPinPct))}
+                  style={{ left: `${ghostPinPct.toFixed(2)}%` }}
+                >
+                  {t('lt.prevPin')} {formatPrice(prevState.reference_price)}
+                </span>
               )}
-
-              {bridgeWidthPct >= 1 && (
-                <div
-                  className={clsx('cm-lt-ladder__bridge', `cm-lt-ladder__bridge--${ladderMode}`)}
-                  style={{
-                    left: `${bridgeLeftPct.toFixed(2)}%`,
-                    width: `${bridgeWidthPct.toFixed(2)}%`,
-                  }}
-                />
-              )}
-
-              <div
-                className="cm-lt-ladder__pin cm-lt-ladder__pin--target"
+              <span
+                className={clsx('cm-lt-ladder__callout cm-lt-ladder__callout--target cm-tabular', pinEdgeClass(targetPinPct))}
                 style={{ left: `${targetPinPct.toFixed(2)}%` }}
               >
-                <div className="cm-lt-ladder__target-diamond" />
-                <span className={clsx('cm-lt-ladder__pin-label cm-lt-ladder__pin-label--target cm-tabular', pinEdgeClass(targetPinPct))}>
-                  {t('lt.targetPin')} {formatPrice(q50)}
-                </span>
-              </div>
-
-              <div
-                className="cm-lt-ladder__pin cm-lt-ladder__pin--spot"
-                style={{ left: `${spotPinPct.toFixed(2)}%` }}
-                title={`${t('lt.originAnchor')} ${formatPrice(spotPx)}${data.as_of_date ? ` (${data.as_of_date})` : ''}`}
-              >
-                <div className={clsx('cm-lt-ladder__spot-dot', `cm-lt-ladder__spot-dot--${ladderMode}`)} />
-                <span
-                  className={clsx(
-                    'cm-lt-ladder__pin-label cm-lt-ladder__pin-label--spot cm-tabular',
-                    `is-${ladderMode}`,
-                    pinEdgeClass(spotPinPct),
-                  )}
-                >
-                  {t('lt.originPin')} {formatPrice(spotPx)}
-                </span>
-              </div>
+                {t('lt.targetPin')} {formatPrice(q50)}
+              </span>
             </div>
           </div>
 

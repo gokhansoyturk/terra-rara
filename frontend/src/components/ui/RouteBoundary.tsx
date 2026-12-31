@@ -1,6 +1,7 @@
-import { Component, type ErrorInfo, type ReactNode } from 'react';
+import { Component, type ErrorInfo, type MouseEvent, type ReactNode } from 'react';
 import { translate } from '../../i18n/translations';
 import { detectInitialLocale } from '../../contexts/PreferencesContext';
+import { clearStaleChunkGuard, isStaleChunkError, recoverFromStaleChunk } from '../../utils/chunkRecovery';
 
 type RouteBoundaryProps = { children: ReactNode; resetKey?: string };
 type RouteBoundaryState = { failed: boolean; resetKey?: string };
@@ -22,8 +23,17 @@ export class RouteBoundary extends Component<RouteBoundaryProps, RouteBoundarySt
   }
 
   componentDidCatch(error: Error, info: ErrorInfo) {
+    if (isStaleChunkError(error) && recoverFromStaleChunk()) {
+      return;
+    }
     console.error('Unable to render route', error, info.componentStack);
   }
+
+  private handleReload = (event: MouseEvent<HTMLAnchorElement>) => {
+    event.preventDefault();
+    clearStaleChunkGuard();
+    window.location.reload();
+  };
 
   render() {
     if (this.state.failed) {
@@ -32,7 +42,9 @@ export class RouteBoundary extends Component<RouteBoundaryProps, RouteBoundarySt
         <div className="cm-route-loading" role="alert">
           <h1>{translate(locale, 'error.boundary.title')}</h1>
           <p>{translate(locale, 'error.boundary.desc')}</p>
-          <a href={window.location.href}>{translate(locale, 'error.boundary.reload')}</a>
+          <a href={window.location.href} onClick={this.handleReload}>
+            {translate(locale, 'error.boundary.reload')}
+          </a>
           <a href="/dashboard">{translate(locale, 'error.boundary.openDashboard')}</a>
         </div>
       );

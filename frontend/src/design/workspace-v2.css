@@ -1804,53 +1804,84 @@
   margin-bottom: 0.15rem;
 }
 
-/* 3-Zone Price-vs-Fair-Value Ladder */
+/* 3-Zone Price-vs-Fair-Value Ladder (Two-lane: pure pin track + separate label strip) */
 .cm-lt-ladder {
-  padding-top: 1.65rem;
-  padding-bottom: 1.55rem;
+  padding-top: 1.7rem;
+  padding-bottom: 1.45rem;
   padding-inline: 0.15rem;
 }
 
 .cm-lt-ladder__track {
   position: relative;
-  height: 34px;
+}
+
+.cm-lt-ladder__pin-lane {
+  position: relative;
+  height: 20px;
 }
 
 .cm-lt-ladder__zones {
   position: absolute;
   inset: 0;
   display: flex;
-  border-radius: 9px;
+  border-radius: 7px 7px 0 0;
   overflow: hidden;
   border: 1px solid var(--cm-border);
+  border-bottom: 0;
 }
 
 .cm-lt-ladder__zone {
   height: 100%;
+}
+
+.cm-lt-ladder__zone--buy {
+  background: color-mix(in srgb, var(--cm-positive) 16%, transparent);
+}
+
+.cm-lt-ladder__zone--balance {
+  background: color-mix(in srgb, var(--cm-forecast) 18%, transparent);
+  border-inline: 1px solid color-mix(in srgb, var(--cm-border) 90%, transparent);
+}
+
+.cm-lt-ladder__zone--sell {
+  background: color-mix(in srgb, var(--cm-negative) 16%, transparent);
+}
+
+.cm-lt-ladder__label-lane {
+  display: flex;
+  height: 19px;
+  border-radius: 0 0 7px 7px;
+  overflow: hidden;
+  border: 1px solid var(--cm-border);
+  border-top: 1px solid color-mix(in srgb, var(--cm-border) 75%, transparent);
+}
+
+.cm-lt-ladder__zone-label {
+  height: 100%;
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 0.7rem;
+  font-size: 0.66rem;
   font-weight: 600;
-  letter-spacing: 0.01em;
+  letter-spacing: 0.015em;
   white-space: nowrap;
   overflow: hidden;
   user-select: none;
 }
 
-.cm-lt-ladder__zone--buy {
-  background: color-mix(in srgb, var(--cm-positive) 14%, transparent);
+.cm-lt-ladder__zone-label--buy {
+  background: color-mix(in srgb, var(--cm-positive) 8%, var(--cm-surface));
   color: color-mix(in srgb, var(--cm-positive) 92%, var(--cm-text));
 }
 
-.cm-lt-ladder__zone--balance {
-  background: color-mix(in srgb, var(--cm-forecast) 16%, transparent);
+.cm-lt-ladder__zone-label--balance {
+  background: color-mix(in srgb, var(--cm-forecast) 9%, var(--cm-surface));
   color: color-mix(in srgb, var(--cm-forecast) 94%, var(--cm-text));
-  border-inline: 1px solid color-mix(in srgb, var(--cm-border) 90%, transparent);
+  border-inline: 1px solid color-mix(in srgb, var(--cm-border) 85%, transparent);
 }
 
-.cm-lt-ladder__zone--sell {
-  background: color-mix(in srgb, var(--cm-negative) 14%, transparent);
+.cm-lt-ladder__zone-label--sell {
+  background: color-mix(in srgb, var(--cm-negative) 8%, var(--cm-surface));
   color: color-mix(in srgb, var(--cm-negative) 92%, var(--cm-text));
 }
 
@@ -1858,7 +1889,7 @@
   position: absolute;
   top: 50%;
   height: 0;
-  border-top: 2px dashed color-mix(in srgb, var(--cm-muted) 65%, transparent);
+  border-top: 2px dashed color-mix(in srgb, var(--cm-muted) 70%, transparent);
   transform: translateY(-50%);
   pointer-events: none;
   z-index: 1;
@@ -1867,10 +1898,10 @@
 .cm-lt-ladder__bridge {
   position: absolute;
   top: 50%;
-  height: 5px;
+  height: 4px;
   border-radius: 999px;
   transform: translateY(-50%);
-  opacity: 0.85;
+  opacity: 0.9;
   pointer-events: none;
   z-index: 2;
 }
@@ -1891,16 +1922,16 @@
 .cm-lt-ladder__pin--spot { z-index: 5; }
 
 .cm-lt-ladder__ghost-dot {
-  width: 10px;
-  height: 10px;
+  width: 9px;
+  height: 9px;
   border-radius: 999px;
   border: 2px solid var(--cm-muted);
   background: var(--cm-bg);
 }
 
 .cm-lt-ladder__target-diamond {
-  width: 12px;
-  height: 12px;
+  width: 11px;
+  height: 11px;
   border-radius: 2px;
   transform: rotate(45deg);
   background: var(--cm-text);
@@ -1909,8 +1940,8 @@
 }
 
 .cm-lt-ladder__spot-dot {
-  width: 14px;
-  height: 14px;
+  width: 13px;
+  height: 13px;
   border-radius: 999px;
   border: 2px solid var(--cm-bg);
   box-shadow: 0 1px 6px rgba(0, 0, 0, 0.35);
@@ -1930,19 +1961,18 @@
   line-height: 1.2;
 }
 
-.cm-lt-ladder__pin-label.is-align-start {
-  left: 0;
+.cm-lt-ladder__pin-label.is-align-start,
+.cm-lt-ladder__callout.is-align-start {
   transform: translateX(-10%);
 }
 
-.cm-lt-ladder__pin-label.is-align-end {
-  left: auto;
-  right: 0;
-  transform: translateX(10%);
+.cm-lt-ladder__pin-label.is-align-end,
+.cm-lt-ladder__callout.is-align-end {
+  transform: translateX(-90%);
 }
 
 .cm-lt-ladder__pin-label--spot {
-  bottom: calc(100% + 9px);
+  bottom: calc(100% + 7px);
   padding: 0.12rem 0.45rem;
   border-radius: 5px;
   background: var(--cm-surface);
@@ -1964,13 +1994,22 @@
   border-color: color-mix(in srgb, var(--cm-forecast) 48%, transparent);
 }
 
-.cm-lt-ladder__pin-label--target {
-  top: calc(100% + 8px);
+.cm-lt-ladder__callout {
+  position: absolute;
+  top: calc(100% + 5px);
+  transform: translateX(-50%);
+  white-space: nowrap;
+  font-size: 0.71rem;
+  line-height: 1.2;
+  pointer-events: none;
+}
+
+.cm-lt-ladder__callout--target {
+  font-weight: 600;
   color: var(--cm-text);
 }
 
-.cm-lt-ladder__pin-label--ghost {
-  top: calc(100% + 8px);
+.cm-lt-ladder__callout--ghost {
   font-weight: 500;
   color: var(--cm-muted);
 }
