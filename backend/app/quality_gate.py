@@ -23,6 +23,22 @@ from typing import Any, List, Optional, Tuple
 
 from app.eval_metrics import classify_shrinkage_regime
 
+# Unified canonical 80% prediction interval coverage band aligned with anti-tiny-eval>=1.1.3.
+CANONICAL_PI80_LOW = 0.65
+CANONICAL_PI80_HIGH = 0.93
+LT_PI80_LOW = CANONICAL_PI80_LOW
+LT_PI80_HIGH = CANONICAL_PI80_HIGH
+
+
+def compute_weekly_pi80_bounds(sample_count: Optional[int]) -> tuple[float, float]:
+    """Sample-size aware PI80 bounds clamped strictly inside ``[0.65, 0.93]``."""
+    n = int(sample_count or 0)
+    n_eff = max(float(n or 100) / 5.0, 1.0)
+    pi80_tol = max(0.08, min(0.15, 1.65 * math.sqrt(0.80 * 0.20 / max(n_eff, 10.0))))
+    pi80_low = round(max(CANONICAL_PI80_LOW, 0.80 - pi80_tol), 4)
+    pi80_high = round(min(CANONICAL_PI80_HIGH, 0.80 + pi80_tol), 4)
+    return pi80_low, pi80_high
+
 
 @dataclass(frozen=True)
 class QualityGateReport:
@@ -88,12 +104,11 @@ def _compute_quality_score(
         score += max(-8.0, min(8.0, delta_cer_bps / 50.0))
     if da is not None:
         score += max(-10.0, min(10.0, (da - 0.50) * 80.0))
-    if mag_ratio is not None and (mag_ratio < 0.05 or mag_ratio > 2.2):
+    if mag_ratio is not None and mag_ratio > 2.2:
         score -= 8.0
     if ccc is not None and math.isfinite(ccc):
         score += max(-5.0, min(8.0, ccc * 30.0))
-    if real_hit_40 is not None and math.isfinite(real_hit_40):
-        score += max(-4.0, min(6.0, (real_hit_40 - 0.18) * 30.0))
+    _ = real_hit_40  # Diagnostic-only on unconditional means; never penalize low-SNR Bayes shrinkage.
 
     return round(max(0.0, min(100.0, score - penalty)), 2)
 
@@ -127,6 +142,7 @@ def evaluate_quality_gate(
     weekly_median_bound_applied_rate: Optional[float] = None,
     weekly_sharpe_ratio: Optional[float] = None,
     weekly_sharpe_ratio_hac: Optional[float] = None,
+    weekly_multi_offset_net_sharpe_4bp: Optional[float] = None,
     weekly_mae_vs_naive_zero: Optional[float] = None,
     weekly_pinball_skill_vs_empirical: Optional[float] = None,
     weekly_crps_skill: Optional[float] = None,
@@ -195,9 +211,7 @@ def evaluate_quality_gate(
                 f"actual_positive_rate={weekly_actual_positive_rate:.4f}"
             )
 
-    pi80_tol = max(0.08, min(0.18, 1.65 * math.sqrt(0.80 * 0.20 / max(n_eff, 10.0))))
-    pi80_low = round(0.80 - pi80_tol, 4)
-    pi80_high = round(min(0.98, 0.80 + pi80_tol), 4)
+    pi80_low, pi80_high = compute_weekly_pi80_bounds(sample_count)
     if weekly_pi80_coverage is None:
         reasons.append("Missing weekly_pi80_coverage")
     elif weekly_pi80_coverage < pi80_low or weekly_pi80_coverage > pi80_high:
@@ -252,9 +266,14 @@ def evaluate_quality_gate(
             f"WeeklyOrderedMedianSortGapMax={weekly_median_sort_gap_max:.4f} > 0.001"
         )
 
-    effective_weekly_sharpe = (
-        weekly_sharpe_ratio_hac if weekly_sharpe_ratio_hac is not None else weekly_sharpe_ratio
-    )
+    if weekly_multi_offset_net_sharpe_4bp is not None and math.isfinite(
+        weekly_multi_offset_net_sharpe_4bp
+    ):
+        effective_weekly_sharpe = weekly_multi_offset_net_sharpe_4bp
+    else:
+        effective_weekly_sharpe = (
+            weekly_sharpe_ratio_hac if weekly_sharpe_ratio_hac is not None else weekly_sharpe_ratio
+        )
     if effective_weekly_sharpe is None:
         reasons.append("Missing weekly_sharpe_ratio")
     elif effective_weekly_sharpe < -0.35:
@@ -291,7 +310,10 @@ def evaluate_quality_gate(
         and sample_count >= 80
         and weekly_cc_p < 0.001
         and weekly_pi80_coverage is not None
-        and (weekly_pi80_coverage < 0.65 or weekly_pi80_coverage > 0.93)
+        and (
+            weekly_pi80_coverage < CANONICAL_PI80_LOW
+            or weekly_pi80_coverage > CANONICAL_PI80_HIGH
+        )
     ):
         reasons.append(
             f"WeeklyChristoffersenCC_p={weekly_cc_p:.4f} < 0.001 - severe interval clustering/misspecification"
@@ -345,16 +367,17 @@ def evaluate_quality_gate_v2(metrics: Mapping[str, Any]) -> QualityGateReport:
         ),
         weekly_sharpe_ratio=_metric_float(metrics, "weekly_sharpe_ratio"),
         weekly_sharpe_ratio_hac=_metric_float(metrics, "weekly_sharpe_ratio_hac"),
+        weekly_multi_offset_net_sharpe_4bp=_metric_float(
+            metrics, "weekly_multi_offset_net_sharpe_4bp"
+        ),
         weekly_mae_vs_naive_zero=_metric_float(metrics, "weekly_mae_vs_naive_zero"),
         weekly_pinball_skill_vs_empirical=weekly_pinball_skill,
         weekly_crps_skill=weekly_crps_skill,
         weekly_cc_p=weekly_cc_p,
     )
-    if sharpe is None:
-        reasons.append("Missing sharpe_ratio")
-        passed = False
-
     warnings = evaluate_quality_gate_metric_warnings(metrics)
+    if sharpe is None:
+        warnings.append("Missing T+1 diagnostic sharpe_ratio")
 
     structural_failed = any(
         token in r
@@ -415,6 +438,23 @@ def evaluate_quality_gate_v2(metrics: Mapping[str, Any]) -> QualityGateReport:
                 f"MZBeta={weekly_mz_beta:.2f} - Type II pathological under-dispersion"
             )
 
+    pi80_low, pi80_high = compute_weekly_pi80_bounds(
+        int(weekly_sample) if weekly_sample is not None else None
+    )
+    def _opt_flag(key: str) -> Optional[bool]:
+        raw = metrics.get(key)
+        if raw is None:
+            return None
+        if isinstance(raw, bool):
+            return raw
+        parsed = _metric_float(metrics, key)
+        return None if parsed is None else bool(parsed >= 0.5)
+
+    two_half_consistent = _opt_flag("weekly_two_half_ic_consistent")
+    four_pillar_passed = _opt_flag("weekly_four_pillar_passed")
+    four_pillar_p1_audited = _opt_flag("weekly_four_pillar_p1_audited")
+    p1_leakage_passed = _opt_flag("weekly_p1_leakage_passed")
+    statistical_pillars_passed = _opt_flag("weekly_statistical_pillars_passed")
     diagnostics = {
         "weekly_crps_skill": proper_skill,
         "weekly_winkler_skill": _metric_float(metrics, "weekly_winkler_skill"),
@@ -431,6 +471,19 @@ def evaluate_quality_gate_v2(metrics: Mapping[str, Any]) -> QualityGateReport:
         "weekly_auc_cap": _metric_float(metrics, "weekly_auc_cap"),
         "weekly_fz0_loss_05": _metric_float(metrics, "weekly_fz0_loss_05"),
         "weekly_shrinkage_regime": weekly_shrinkage_regime,
+        "multi_offset_net_sharpe_4bp": _metric_float(metrics, "weekly_multi_offset_net_sharpe_4bp"),
+        "multi_offset_net_sharpe_8bp": _metric_float(metrics, "weekly_multi_offset_net_sharpe_8bp"),
+        "multi_offset_min_sharpe_4bp": _metric_float(metrics, "weekly_multi_offset_min_sharpe_4bp"),
+        "two_half_ic_consistent": two_half_consistent,
+        "four_pillar_passed": four_pillar_passed,
+        "four_pillar_p1_audited": four_pillar_p1_audited,
+        "p1_leakage_passed": p1_leakage_passed,
+        "statistical_pillars_passed": statistical_pillars_passed,
+        "batch_hinge_flagged": bool(_metric_float(metrics, "weekly_batch_hinge_flagged", 0.0) or 0.0)
+        if _metric_float(metrics, "weekly_batch_hinge_flagged") is not None
+        else None,
+        "pi80_low": pi80_low,
+        "pi80_high": pi80_high,
     }
 
     return QualityGateReport(
@@ -477,6 +530,9 @@ def evaluate_quality_gate_warnings(
     weekly_non_overlapping_n: Optional[int] = None,
     weekly_pred_positive_rate: Optional[float] = None,
     weekly_actual_positive_rate: Optional[float] = None,
+    weekly_two_half_ic_consistent: Optional[float] = None,
+    weekly_multi_offset_min_sharpe_4bp: Optional[float] = None,
+    weekly_batch_hinge_flagged: Optional[float] = None,
 ) -> List[str]:
     """Return stabilization & scientific diagnostic warnings that do not fail promotion."""
     warnings: list[str] = []
@@ -581,6 +637,19 @@ def evaluate_quality_gate_warnings(
             f"(pred={weekly_pred_positive_rate:.2%}, actual={weekly_actual_positive_rate:.2%}) "
             "- directional drift bias"
         )
+    if weekly_two_half_ic_consistent is not None and weekly_two_half_ic_consistent < 0.5:
+        warnings.append(
+            "WeeklyTwoHalfICSignBreak - chronological halves disagree in Spearman IC sign"
+        )
+    if weekly_multi_offset_min_sharpe_4bp is not None and weekly_multi_offset_min_sharpe_4bp <= -0.25:
+        warnings.append(
+            f"WeeklyMinOffsetSharpe4bp={weekly_multi_offset_min_sharpe_4bp:.3f} <= -0.25 "
+            "- weak worst-offset post-cost utility"
+        )
+    if weekly_batch_hinge_flagged is not None and weekly_batch_hinge_flagged >= 0.5:
+        warnings.append(
+            "WeeklyBatchHingeLeakageScreen flagged - verify causal window independence"
+        )
     return warnings
 
 
@@ -628,6 +697,9 @@ def evaluate_quality_gate_metric_warnings(
         ),
         weekly_pred_positive_rate=_metric_float(metrics, "weekly_pred_positive_rate"),
         weekly_actual_positive_rate=_metric_float(metrics, "weekly_actual_positive_rate"),
+        weekly_two_half_ic_consistent=_metric_float(metrics, "weekly_two_half_ic_consistent"),
+        weekly_multi_offset_min_sharpe_4bp=_metric_float(metrics, "weekly_multi_offset_min_sharpe_4bp"),
+        weekly_batch_hinge_flagged=_metric_float(metrics, "weekly_batch_hinge_flagged"),
     )
 
 
@@ -684,6 +756,16 @@ def evaluate_long_term_quality_gate(
     dv_over_share = _metric_float(validation, "dv_overshoot_share")
     auc_cap = _metric_float(validation, "auc_cap")
     fz0_loss_05 = _metric_float(validation, "fz0_loss_05")
+    mo_net_sr_4bp = _metric_float(validation, "multi_offset_net_sharpe_4bp")
+    mo_net_sr_8bp = _metric_float(validation, "multi_offset_net_sharpe_8bp")
+    mo_min_sr_4bp = _metric_float(validation, "multi_offset_min_sharpe_4bp")
+    mo_cer_bps_4bp = _metric_float(validation, "multi_offset_cer_bps_4bp")
+    raw_two_half_lt = validation.get("two_half_ic_consistent")
+    two_half_lt: Optional[bool] = raw_two_half_lt if isinstance(raw_two_half_lt, bool) else None
+    raw_fp_lt = validation.get("four_pillar_passed")
+    four_pillar_lt: Optional[bool] = raw_fp_lt if isinstance(raw_fp_lt, bool) else None
+    raw_hinge_lt = validation.get("batch_hinge_flagged")
+    batch_hinge_lt: Optional[bool] = raw_hinge_lt if isinstance(raw_hinge_lt, bool) else None
     raw_regime = validation.get("shrinkage_regime")
     resolved_regime: Optional[str] = (
         str(raw_regime) if isinstance(raw_regime, str) and raw_regime else None
@@ -695,7 +777,7 @@ def evaluate_long_term_quality_gate(
                 pearson_r, eff_disp, mz_beta, dv_over_share or 0.0
             )
 
-    # Tier 1: Structural Invariants
+    # Tier 1: Structural Invariants (unified canonical PI80 [0.65, 0.93])
     structural_ok = True
     if n_samples < 20:
         reasons.append(f"LT[{horizon_key}] n_samples={n_samples} < 20")
@@ -703,8 +785,10 @@ def evaluate_long_term_quality_gate(
     if q_cross is not None and q_cross > 0.001:
         reasons.append(f"LT[{horizon_key}] QuantileCrossing={q_cross:.4f} > 0.001")
         structural_ok = False
-    if pi80_cov is None or pi80_cov < 0.58 or pi80_cov > 0.98:
-        reasons.append(f"LT[{horizon_key}] PI80={pi80_cov} outside [0.58, 0.98]")
+    if pi80_cov is None or pi80_cov < LT_PI80_LOW or pi80_cov > LT_PI80_HIGH:
+        reasons.append(
+            f"LT[{horizon_key}] PI80={pi80_cov} outside [{LT_PI80_LOW:.2f}, {LT_PI80_HIGH:.2f}]"
+        )
         structural_ok = False
     if da is None:
         reasons.append(f"LT[{horizon_key}] Missing directional_accuracy")
@@ -712,65 +796,64 @@ def evaluate_long_term_quality_gate(
     if mae_ratio is None:
         reasons.append(f"LT[{horizon_key}] Missing mae_vs_naive_zero")
         structural_ok = False
+    if batch_hinge_lt is True:
+        warnings.append(
+            f"LT[{horizon_key}] BatchHingeLeakageScreen flagged - inspect batch independence"
+        )
 
-    # Tier 2: Probabilistic Calibration & Anti-Benchmaxxing
+    # Tier 2: Probabilistic Calibration & Theorem-1 Excess-Shrinkage Guard
     prob_ok = True
     if mae_ratio is not None and mae_ratio > 1.05:
         reasons.append(f"LT[{horizon_key}] MAEvsNaiveZero={mae_ratio:.4f} > 1.05")
         prob_ok = False
-    if mag_ratio is not None and mag_ratio < 0.08:
+    if mag_ratio is not None and mag_ratio < 0.02:
         reasons.append(
-            f"LT[{horizon_key}] BenchmaxxingCollapse MagnitudeRatio={mag_ratio:.4f} < 0.08"
+            f"LT[{horizon_key}] ZeroCollapse MagnitudeRatio={mag_ratio:.4f} < 0.02"
         )
         prob_ok = False
     elif mag_ratio is not None and mag_ratio > 2.50:
         reasons.append(f"LT[{horizon_key}] MagnitudeExplosion={mag_ratio:.4f} > 2.50")
         prob_ok = False
     if (
-        tiny_false_hit_rate is not None
-        and tiny_false_hit_rate > 0.55
-        and real_hit_40 is not None
-        and real_hit_40 < 0.12
-    ):
-        is_proven_rational_bayes = (
-            resolved_regime == "RATIONAL_BAYES"
-            and mz_beta is not None
-            and pearson_r is not None
-            and (crps_skill is None or crps_skill >= 0.0)
-            and mae_ratio is not None
-            and mae_ratio <= 1.00
-        )
-        if is_proven_rational_bayes:
-            warnings.append(
-                f"LT[{horizon_key}] Theorem1RationalBayesShrinkage "
-                f"TinyFalseHit={tiny_false_hit_rate:.2f}, RealHit40={real_hit_40:.2f}, "
-                f"MZBeta={mz_beta:.2f}, r={pearson_r:.3f} - Bayes-optimal unconditional shrinkage"
-            )
-        else:
-            reasons.append(
-                f"LT[{horizon_key}] TinyBenchmaxxing TinyFalseHit={tiny_false_hit_rate:.2f} > 0.55 & RealHit40={real_hit_40:.2f} < 0.12"
-            )
-            prob_ok = False
-    if (
         resolved_regime == "EXCESS_SHRINKAGE"
-        and mz_beta is not None
-        and mz_beta > 3.5
-        and dv_tiny_share is not None
-        and dv_tiny_share > 0.92
+        and ((mz_beta is not None and mz_beta > 3.5) or (mag_ratio is not None and mag_ratio < 0.08))
+        and (dv_tiny_share is None or dv_tiny_share > 0.85)
     ):
         reasons.append(
-            f"LT[{horizon_key}] TinyBenchmaxxing ExcessShrinkage MZBeta={mz_beta:.2f} > 3.5 & DVTinyShare={dv_tiny_share:.2f} > 0.92"
+            f"LT[{horizon_key}] TinyBenchmaxxing ExcessShrinkage "
+            f"MZBeta={mz_beta}, MagRatio={mag_ratio}, DVTinyShare={dv_tiny_share}"
+        )
+        prob_ok = False
+    elif resolved_regime == "RATIONAL_BAYES":
+        warnings.append(
+            f"LT[{horizon_key}] Theorem1RationalBayesShrinkage "
+            f"TinyFalseHit={tiny_false_hit_rate}, RealHit40={real_hit_40}, "
+            f"MZBeta={mz_beta}, r={pearson_r} - Bayes-optimal unconditional shrinkage"
+        )
+    if dv_over_share is not None and dv_over_share > 0.35:
+        reasons.append(
+            f"LT[{horizon_key}] OverDispersion DVOvershootShare={dv_over_share:.3f} > 0.35"
         )
         prob_ok = False
     if crps_skill is not None and crps_skill < -0.04:
         reasons.append(f"LT[{horizon_key}] CRPSSkill={crps_skill:.4f} < -0.04")
         prob_ok = False
 
-    # Tier 3: Genuine Economic or Timing Edge
-    eff_sharpe = sized_sharpe if sized_sharpe is not None else sharpe
-    has_utility_edge = (eff_sharpe is not None and eff_sharpe >= 0.05) or (
-        sharpe is not None and sharpe >= 0.05
-    ) or (delta_cer_bps is not None and delta_cer_bps > 0.0)
+    # Tier 3: Genuine Economic or Timing Edge (prefer post-cost multi-offset vol_clipped Sharpe/CER)
+    if mo_net_sr_4bp is not None:
+        eff_sharpe = mo_net_sr_4bp
+        eff_cer = mo_cer_bps_4bp
+    elif sized_sharpe is not None:
+        eff_sharpe = sized_sharpe
+        eff_cer = delta_cer_bps
+    else:
+        eff_sharpe = sharpe
+        eff_cer = delta_cer_bps
+    has_utility_edge = (
+        (eff_sharpe is not None and eff_sharpe >= 0.05)
+        or (mo_net_sr_4bp is None and sharpe is not None and sharpe >= 0.05)
+        or (eff_cer is not None and eff_cer > 0.0)
+    )
     has_prob_dir_edge = (
         crps_skill is not None and crps_skill >= 0.01 and da is not None and da >= 0.51
     )
@@ -778,7 +861,16 @@ def evaluate_long_term_quality_gate(
     if not econ_ok:
         reasons.append(
             f"LT[{horizon_key}] Insufficient economic/probabilistic edge "
-            f"(Sharpe={eff_sharpe}, dCER={delta_cer_bps}, CRPS_Skill={crps_skill}, DA={da})"
+            f"(Sharpe={eff_sharpe}, NetSR4bp={mo_net_sr_4bp}, dCER={delta_cer_bps}, "
+            f"CRPS_Skill={crps_skill}, DA={da})"
+        )
+    if two_half_lt is False:
+        warnings.append(
+            f"LT[{horizon_key}] TwoHalfICSignBreak - chronological halves disagree in Spearman IC sign"
+        )
+    if mo_min_sr_4bp is not None and mo_min_sr_4bp <= -0.25:
+        warnings.append(
+            f"LT[{horizon_key}] MinOffsetSharpe4bp={mo_min_sr_4bp:.3f} <= -0.25"
         )
 
     # Non-blocking scientific diagnostics
@@ -861,6 +953,14 @@ def evaluate_long_term_quality_gate(
             "auc_cap": auc_cap,
             "fz0_loss_05": fz0_loss_05,
             "shrinkage_regime": resolved_regime,
+            "multi_offset_net_sharpe_4bp": mo_net_sr_4bp,
+            "multi_offset_net_sharpe_8bp": mo_net_sr_8bp,
+            "multi_offset_min_sharpe_4bp": mo_min_sr_4bp,
+            "two_half_ic_consistent": two_half_lt,
+            "four_pillar_passed": four_pillar_lt,
+            "batch_hinge_flagged": batch_hinge_lt,
+            "pi80_low": LT_PI80_LOW,
+            "pi80_high": LT_PI80_HIGH,
         },
         quality_score=q_score,
     )

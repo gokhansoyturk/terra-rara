@@ -336,6 +336,17 @@ class QualityGateResponse(BaseModel):
         default_factory=list,
         description="Non-blocking model stability warnings",
     )
+    tier_status: Dict[str, str] = Field(
+        default_factory=dict,
+        description="Per-tier pass/fail status (structural, probabilistic, econometric_utility)",
+    )
+    quality_score: Optional[float] = Field(None, description="Composite 0-100 quality score")
+    pi80_low: Optional[float] = Field(None, description="Sample-size aware lower PI80 bound (>=0.65)")
+    pi80_high: Optional[float] = Field(None, description="Sample-size aware upper PI80 bound (<=0.93)")
+    diagnostics: Dict[str, Any] = Field(
+        default_factory=dict,
+        description="Anti-tiny-eval and econometric diagnostics",
+    )
     metrics: Dict[str, float] = Field(default_factory=dict, description="Key metrics evaluated (DA, Sharpe, VR)")
 
 

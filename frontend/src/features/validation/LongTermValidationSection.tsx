@@ -28,6 +28,12 @@ function buildDiagnosticItems(
   if (isFiniteNum(v.mae_vs_theta)) items.push({ label: locale === 'tr' ? 'MAE / Theta' : 'MAE vs Theta', value: fmtNum(v.mae_vs_theta, 3, locale) });
   if (isFiniteNum(v.pinball_skill_vs_empirical)) items.push({ label: t('ltVal.diag.pinball'), value: fmtNum(v.pinball_skill_vs_empirical, 3, locale) });
   if (isFiniteNum(v.crps_skill)) items.push({ label: t('ltVal.diag.crps'), value: fmtNum(v.crps_skill, 3, locale) });
+  if (isFiniteNum(v.multi_offset_net_sharpe_4bp)) items.push({ label: locale === 'tr' ? 'Net Sharpe (4bp)' : 'Net Sharpe (4bp)', value: fmtNum(v.multi_offset_net_sharpe_4bp, 2, locale) });
+  if (isFiniteNum(v.multi_offset_min_sharpe_4bp)) items.push({ label: locale === 'tr' ? 'Min Ofset SR' : 'Min Offset SR', value: fmtNum(v.multi_offset_min_sharpe_4bp, 2, locale) });
+  if (isFiniteNum(v.dv_capture_share)) items.push({ label: locale === 'tr' ? 'DV Yakalama' : 'DV Capture', value: fmtPct(v.dv_capture_share, 1, locale) });
+  if (isFiniteNum(v.auc_cap)) items.push({ label: 'AUC_cap', value: fmtNum(v.auc_cap, 3, locale) });
+  if (isFiniteNum(v.fz0_loss_05)) items.push({ label: 'FZ0', value: fmtNum(v.fz0_loss_05, 3, locale) });
+  if (typeof v.two_half_ic_consistent === 'boolean') items.push({ label: locale === 'tr' ? '2-Yarı IC' : '2-Half IC', value: v.two_half_ic_consistent ? 'PASS' : 'FAIL' });
   if (isFiniteNum(v.cc_p_value)) items.push({ label: t('ltVal.diag.ccP'), value: fmtNum(v.cc_p_value, 4, locale) });
   if (isFiniteNum(v.pt_p_value)) items.push({ label: t('ltVal.diag.ptP'), value: fmtNum(v.pt_p_value, 4, locale) });
   if (isFiniteNum(v.cw_p_value)) items.push({ label: t('ltVal.diag.cwP'), value: fmtNum(v.cw_p_value, 4, locale) });
@@ -64,6 +70,7 @@ export function LongTermValidationSection({ data }: { data?: LongTermOutlookResp
   const annLabel = horizonAnnualisationText(activeKey);
   const reasons = v.quality_gate_reasons ?? [];
   const warnings = v.quality_gate_warnings ?? [];
+  const hasDvCapture = isFiniteNum(v.dv_capture_share);
   const hasRealHit = isFiniteNum(v.real_hit_40) || isFiniteNum(v.tiny_false_hit_rate);
 
   return (
@@ -124,14 +131,31 @@ export function LongTermValidationSection({ data }: { data?: LongTermOutlookResp
             value={fmtPct(v.pi80_coverage, 1, readyLocale)}
             tone={
               isFiniteNum(v.pi80_coverage)
-                ? v.pi80_coverage >= 0.65 && v.pi80_coverage <= 0.95
+                ? v.pi80_coverage >= 0.65 && v.pi80_coverage <= 0.93
                   ? 'good'
                   : 'bad'
                 : 'neutral'
             }
             hint={isFiniteNum(v.pi50_coverage) ? t('ltVal.pi50Hint', { pct: fmtPct(v.pi50_coverage, 1, readyLocale) }) : t('ltVal.pi80HintPlain')}
           />
-          {hasRealHit && (
+          {hasDvCapture ? (
+            <Stat
+              label={readyLocale === 'tr' ? 'DV Yakalama / AUC_cap' : 'DV Capture / AUC_cap'}
+              value={`${fmtPct(v.dv_capture_share, 1, readyLocale)} / ${isFiniteNum(v.auc_cap) ? fmtNum(v.auc_cap, 3, readyLocale) : '—'}`}
+              tone={
+                isFiniteNum(v.dv_overshoot_share) && v.dv_overshoot_share > 0.35
+                  ? 'bad'
+                  : v.shrinkage_regime === 'RATIONAL_BAYES'
+                    ? 'good'
+                    : 'neutral'
+              }
+              hint={
+                v.shrinkage_regime
+                  ? v.shrinkage_regime
+                  : (readyLocale === 'tr' ? 'Blaskowitz-Herwartz ayrışımı' : 'Blaskowitz-Herwartz decomposition')
+              }
+            />
+          ) : hasRealHit && (
             <Stat
               label="RealHit40 / TinyFalse"
               value={`${fmtPct(v.real_hit_40, 1, readyLocale)} / ${fmtPct(v.tiny_false_hit_rate, 1, readyLocale)}`}

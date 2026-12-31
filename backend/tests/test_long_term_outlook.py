@@ -935,13 +935,25 @@ def test_horizon_presentation_edge_gate_and_valuation_regime():
     assert dm_ok == "target_price"
     assert vr_bull == "UNDERVALUED"
 
-    # 2. Failing OOS MAE > 1.05, negative Sharpe without CRPS edge, or collapsed benchmaxxing MagR < 0.08 gates 60D into regime valuation
+    # 2. Failing OOS MAE > 1.05, negative Sharpe without CRPS edge, ZeroCollapse < 0.02, or EXCESS_SHRINKAGE gates 60D into regime valuation
     dm_mae, vr_bear = resolve_horizon_presentation(12, -0.04, 0.10, 0.45, 0.20, _summary(1.12, 0.10))
     assert dm_mae == "regime_valuation"
     assert vr_bear == "OVERVALUED"
 
-    dm_collapsed, _ = resolve_horizon_presentation(12, 0.01, 0.10, 0.30, 0.35, _summary(0.98, 0.15, mag_ratio=0.05))
+    dm_collapsed, _ = resolve_horizon_presentation(12, 0.01, 0.10, 0.30, 0.35, _summary(0.98, 0.15, mag_ratio=0.01))
     assert dm_collapsed == "regime_valuation"
+
+    dm_excess, _ = resolve_horizon_presentation(
+        12,
+        0.01,
+        0.10,
+        0.30,
+        0.35,
+        _summary(0.98, 0.15, mag_ratio=0.05).model_copy(
+            update={"shrinkage_regime": "EXCESS_SHRINKAGE", "dv_tiny_illusion_share": 0.90}
+        ),
+    )
+    assert dm_excess == "regime_valuation"
 
     dm_bad_crps, _ = resolve_horizon_presentation(
         12,

@@ -480,6 +480,7 @@ def _compute_test_metrics_from_quantiles(
     skew_tilt: Optional[np.ndarray] = None,
     empirical_train_weekly: Optional[np.ndarray] = None,
     already_ordered: bool = False,
+    n_trials: int = 5,
 ) -> dict[str, float]:
     from deep_learning.training.metrics import evaluate_quantile_predictions
 
@@ -492,6 +493,8 @@ def _compute_test_metrics_from_quantiles(
         "horizon": cfg.forecast.primary_horizon_days,
         "weekly_median_cap": cfg.weekly_loss.weekly_median_cap,
     }
+    if int(n_trials) != 5:
+        evaluator_kwargs["n_trials"] = max(int(n_trials), 1)
     if already_ordered:
         evaluator_kwargs["already_ordered"] = True
     # Keep the historical evaluator call shape for downstream diagnostics and
@@ -2181,6 +2184,87 @@ def train_tft_model(
                             float(dv_a["dv_overshoot_share"]), 4
                         )
                         tac_summary["auc_cap"] = round(float(dv_a["auc_cap"]), 4)
+
+                    # anti-tiny-eval>=1.1.3 Actionable hurdle score, multi-offset utility & 4-Pillar audit
+                    try:
+                        from app.eval_metrics import (
+                            ForecastBundle,
+                            evaluate_four_pillar_protocol,
+                            hurdle_two_pillar_score,
+                            multi_offset_strategy_metrics,
+                        )
+
+                        h_tac = max(1, int(cfg.forecast.primary_horizon_days))
+                        if test_realized_vol is not None and len(test_realized_vol) >= n_tac:
+                            sigma_exog = np.maximum(
+                                np.asarray(test_realized_vol[:n_tac], dtype=np.float64) * math.sqrt(float(h_tac)),
+                                1e-4,
+                            )
+                        else:
+                            sigma_exog = np.maximum(sig_tac, 1e-4)
+                        p_pos_t = np.clip(probs_tac[:, 2] + 0.5 * probs_tac[:, 1], 1e-6, 1.0 - 1e-6)
+                        raw_mfe = tac_out.get("mfe_5d")
+                        raw_mae = tac_out.get("mae_5d")
+                        if raw_mfe is not None and raw_mae is not None and len(raw_mfe) >= n_tac and len(raw_mae) >= n_tac:
+                            mfe_arr = np.asarray(raw_mfe[:n_tac], dtype=np.float64)
+                            mae_arr = np.asarray(raw_mae[:n_tac], dtype=np.float64)
+                            h_mask = np.isfinite(y_tac_sub) & np.isfinite(mfe_arr) & np.isfinite(mae_arr) & np.isfinite(sigma_exog)
+                            if int(np.sum(h_mask)) >= 5:
+                                theta_pos_t = np.maximum(mfe_arr[h_mask], 0.0)
+                                theta_neg_t = -np.maximum(mae_arr[h_mask], 0.0)
+                                hurdle_t = hurdle_two_pillar_score(
+                                    y_tac_sub[h_mask], p_pos_t[h_mask], theta_pos_t, theta_neg_t, sigma_exog[h_mask]
+                                )
+                                for hk, hv in (
+                                    ("hurdle_brier", hurdle_t["brier"]),
+                                    ("hurdle_excursion_mse_z", hurdle_t["excursion_mse_z"]),
+                                    ("hurdle_total", hurdle_t["hurdle_total"]),
+                                ):
+                                    if math.isfinite(float(hv)):
+                                        tac_summary[hk] = round(float(hv), 5)
+
+                        scen_ret_eval = np.where(act_mask & np.isfinite(scen_ret_t), scen_ret_t, 0.0)
+                        mo4_t = multi_offset_strategy_metrics(
+                            y_tac_sub, scen_ret_eval, sigma_exog, horizon=h_tac, cost_bps=4.0, annualisation_days=260.0, sizing="vol_clipped"
+                        )
+                        mo8_t = multi_offset_strategy_metrics(
+                            y_tac_sub, scen_ret_eval, sigma_exog, horizon=h_tac, cost_bps=8.0, annualisation_days=260.0, sizing="vol_clipped"
+                        )
+                        if math.isfinite(float(mo4_t["mean_net_sharpe"])):
+                            tac_summary["multi_offset_net_sharpe_4bp"] = round(float(mo4_t["mean_net_sharpe"]), 4)
+                        if math.isfinite(float(mo8_t["mean_net_sharpe"])):
+                            tac_summary["multi_offset_net_sharpe_8bp"] = round(float(mo8_t["mean_net_sharpe"]), 4)
+                        fp_act = evaluate_four_pillar_protocol(
+                            ForecastBundle(
+                                name="tactical_5d_actionable",
+                                y=y_tac_sub,
+                                yhat=scen_ret_eval,
+                                sigma=sigma_exog,
+                                horizon=h_tac,
+                                p_pos=p_pos_t,
+                                target_mode="actionable",
+                                mutant_max_diff=float("nan"),
+                                batch_max_diff=float("nan"),
+                                cost_bps=4.0,
+                                sizing="vol_clipped",
+                                annualisation_days=260.0,
+                            )
+                        )
+                        tac_summary["four_pillar_passed"] = bool(fp_act.passed)
+                        tac_summary["four_pillar_p1_audited"] = False
+                        tac_summary["statistical_pillars_passed"] = bool(
+                            fp_act.pillar_passed.get("P2_proper")
+                            and fp_act.pillar_passed.get("P3_capture")
+                            and fp_act.pillar_passed.get("P4_utility")
+                        )
+                        tac_summary["four_pillar_pillars"] = {
+                            k: bool(v) for k, v in fp_act.pillar_passed.items()
+                        }
+                        tac_summary["four_pillar_reasons"] = {
+                            k: list(v) for k, v in fp_act.pillar_reasons.items() if v
+                        }
+                    except Exception as tac_ate_exc:
+                        logger.debug("Tactical 5D anti-tiny-eval audit skipped (fail-open): %s", tac_ate_exc)
                     tactical_5d_test_metrics = tac_summary
             except Exception as tac_test_exc:
                 logger.debug("Test Tactical 5D skew skipped (fail-open): %s", tac_test_exc)
@@ -2206,6 +2290,7 @@ def train_tft_model(
             skew_tilt=test_skew_tilt,
             empirical_train_weekly=emp_train_weekly,
             already_ordered=True,
+            n_trials=max(int(ensemble_size), 5),
         )
         test_metrics["ensemble_size"] = ensemble_size
         logger.info("Test metrics: %s", {k: f"{v:.4f}" for k, v in test_metrics.items()})

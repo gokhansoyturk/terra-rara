@@ -20,11 +20,13 @@ export interface QualityGateThresholds {
   minPi96Cov: number;
   maxPi96WidthRatio: number;
   maxCrossingRate: number;
+  minCrpsSkill: number;
+  minCcP: number;
 }
 
 /**
  * Mirror `backend/app/quality_gate.py` threshold derivations so UI badges and
- * gauges never contradict backend promotion decisions.
+ * gauges never contradict backend promotion decisions (unified PI80 [0.65, 0.93]).
  */
 export function computeQualityGateThresholds(sampleCount?: number | null): QualityGateThresholds {
   const n = typeof sampleCount === 'number' && Number.isFinite(sampleCount) && sampleCount > 0
@@ -32,9 +34,9 @@ export function computeQualityGateThresholds(sampleCount?: number | null): Quali
     : 0;
   const minWeeklyDa = n === 0 || n >= 300 ? 0.49 : n >= 150 ? 0.47 : 0.45;
   const nEff = Math.max((n > 0 ? n : 100) / 5, 1);
-  const pi80Tol = Math.max(0.08, Math.min(0.18, 1.65 * Math.sqrt((0.8 * 0.2) / Math.max(nEff, 10))));
-  const pi80Low = Math.round((0.8 - pi80Tol) * 10000) / 10000;
-  const pi80High = Math.round(Math.min(0.98, 0.8 + pi80Tol) * 10000) / 10000;
+  const pi80Tol = Math.max(0.08, Math.min(0.15, 1.65 * Math.sqrt((0.8 * 0.2) / Math.max(nEff, 10))));
+  const pi80Low = Math.round(Math.max(0.65, 0.8 - pi80Tol) * 10000) / 10000;
+  const pi80High = Math.round(Math.min(0.93, 0.8 + pi80Tol) * 10000) / 10000;
   const minPi96Cov = nEff < 25 ? 0.85 : 0.88;
 
   return {
@@ -52,6 +54,8 @@ export function computeQualityGateThresholds(sampleCount?: number | null): Quali
     minPi96Cov,
     maxPi96WidthRatio: 3.2,
     maxCrossingRate: 0.001,
+    minCrpsSkill: -0.08,
+    minCcP: 0.001,
   };
 }
 
@@ -79,8 +83,13 @@ export function evaluateClientQualityGate(
   const thresholds = computeQualityGateThresholds(m.weekly_sample_count);
 
   if (qualityGate) {
+    const resolvedThresholds: QualityGateThresholds = {
+      ...thresholds,
+      pi80Low: finite(qualityGate.pi80_low) ? qualityGate.pi80_low : thresholds.pi80Low,
+      pi80High: finite(qualityGate.pi80_high) ? qualityGate.pi80_high : thresholds.pi80High,
+    };
     return {
-      thresholds,
+      thresholds: resolvedThresholds,
       passed: qualityGate.passed,
       partial: false,
       reasons: qualityGate.reasons ?? [],
@@ -89,49 +98,86 @@ export function evaluateClientQualityGate(
   }
 
   const weeklyDa = m.weekly_directional_accuracy;
-  const effectiveWeeklySharpe = finite(m.weekly_sharpe_ratio_hac)
-    ? m.weekly_sharpe_ratio_hac
-    : m.weekly_sharpe_ratio;
+  const effectiveWeeklySharpe = finite(m.weekly_multi_offset_net_sharpe_4bp)
+    ? m.weekly_multi_offset_net_sharpe_4bp
+    : finite(m.weekly_sharpe_ratio_hac)
+      ? m.weekly_sharpe_ratio_hac
+      : m.weekly_sharpe_ratio;
+  const properSkill = finite(m.weekly_crps_skill)
+    ? m.weekly_crps_skill
+    : finite(m.weekly_pinball_skill_vs_empirical)
+      ? m.weekly_pinball_skill_vs_empirical
+      : null;
 
-  const breachChecks: boolean[] = [
-    finite(weeklyDa) ? weeklyDa >= thresholds.minWeeklyDa : true,
-    finite(effectiveWeeklySharpe) ? effectiveWeeklySharpe >= thresholds.minWeeklySharpe : true,
-    finite(m.weekly_magnitude_ratio)
-      ? m.weekly_magnitude_ratio >= thresholds.minWeeklyMagnitudeRatio &&
-        m.weekly_magnitude_ratio <= thresholds.maxWeeklyMagnitudeRatio
-      : true,
-    finite(m.weekly_raw_magnitude_ratio)
-      ? m.weekly_raw_magnitude_ratio <= thresholds.maxWeeklyRawMagnitudeRatio
-      : true,
-    finite(m.weekly_mae_vs_naive_zero)
-      ? m.weekly_mae_vs_naive_zero <= thresholds.maxWeeklyMaeVsNaiveZero
-      : true,
-    !hasWeeklySignCollapse(m.weekly_pred_positive_rate, m.weekly_actual_positive_rate),
-    finite(m.weekly_pi80_coverage)
-      ? m.weekly_pi80_coverage >= thresholds.pi80Low && m.weekly_pi80_coverage <= thresholds.pi80High
-      : true,
-    finite(m.weekly_pi80_width_ratio)
-      ? m.weekly_pi80_width_ratio <= thresholds.maxPi80WidthRatio
-      : true,
-    finite(m.weekly_pi96_coverage) ? m.weekly_pi96_coverage >= thresholds.minPi96Cov : true,
-    finite(m.weekly_pi96_width_ratio)
-      ? m.weekly_pi96_width_ratio <= thresholds.maxPi96WidthRatio
-      : true,
-    ...[
-      m.weekly_quantile_crossing_rate,
-      m.weekly_sorted_quantile_crossing_rate,
-      m.weekly_ordered_quantile_crossing_rate,
-      m.weekly_median_sort_gap_max,
-      m.quantile_crossing_rate,
-      m.median_sort_gap_max,
-    ].map((v) => (finite(v) ? v <= thresholds.maxCrossingRate : true)),
-  ];
+  const reasons: string[] = [];
+  if (finite(weeklyDa) && weeklyDa < thresholds.minWeeklyDa) {
+    reasons.push(`WeeklyDA=${weeklyDa.toFixed(4)} < ${thresholds.minWeeklyDa.toFixed(2)}`);
+  }
+  if (finite(effectiveWeeklySharpe) && effectiveWeeklySharpe < thresholds.minWeeklySharpe) {
+    reasons.push(`WeeklySharpe=${effectiveWeeklySharpe.toFixed(4)} < ${thresholds.minWeeklySharpe.toFixed(2)}`);
+  }
+  if (
+    finite(m.weekly_magnitude_ratio) &&
+    (m.weekly_magnitude_ratio < thresholds.minWeeklyMagnitudeRatio ||
+      m.weekly_magnitude_ratio > thresholds.maxWeeklyMagnitudeRatio)
+  ) {
+    reasons.push(`WeeklyMagnitudeRatio=${m.weekly_magnitude_ratio.toFixed(4)} outside [${thresholds.minWeeklyMagnitudeRatio.toFixed(2)}, ${thresholds.maxWeeklyMagnitudeRatio.toFixed(2)}]`);
+  }
+  if (finite(m.weekly_raw_magnitude_ratio) && m.weekly_raw_magnitude_ratio > thresholds.maxWeeklyRawMagnitudeRatio) {
+    reasons.push(`WeeklyRawMagnitudeExplosion=${m.weekly_raw_magnitude_ratio.toFixed(4)} > ${thresholds.maxWeeklyRawMagnitudeRatio.toFixed(1)}`);
+  }
+  if (finite(m.weekly_mae_vs_naive_zero) && m.weekly_mae_vs_naive_zero > thresholds.maxWeeklyMaeVsNaiveZero) {
+    reasons.push(`WeeklyMAEvsNaiveZero=${m.weekly_mae_vs_naive_zero.toFixed(4)} > ${thresholds.maxWeeklyMaeVsNaiveZero.toFixed(2)}`);
+  }
+  if (hasWeeklySignCollapse(m.weekly_pred_positive_rate, m.weekly_actual_positive_rate)) {
+    reasons.push(`WeeklySignCollapse=pred=${m.weekly_pred_positive_rate!.toFixed(2)}, actual=${m.weekly_actual_positive_rate!.toFixed(2)}`);
+  }
+  if (
+    finite(m.weekly_pi80_coverage) &&
+    (m.weekly_pi80_coverage < thresholds.pi80Low || m.weekly_pi80_coverage > thresholds.pi80High)
+  ) {
+    reasons.push(`WeeklyPI80=${m.weekly_pi80_coverage.toFixed(4)} outside [${thresholds.pi80Low.toFixed(2)}, ${thresholds.pi80High.toFixed(2)}]`);
+  }
+  if (finite(m.weekly_pi80_width_ratio) && m.weekly_pi80_width_ratio > thresholds.maxPi80WidthRatio) {
+    reasons.push(`WeeklyPI80WidthRatio=${m.weekly_pi80_width_ratio.toFixed(4)} > ${thresholds.maxPi80WidthRatio.toFixed(1)}`);
+  }
+  if (finite(m.weekly_pi96_coverage) && m.weekly_pi96_coverage < thresholds.minPi96Cov) {
+    reasons.push(`WeeklyPI96=${m.weekly_pi96_coverage.toFixed(4)} < ${thresholds.minPi96Cov.toFixed(2)}`);
+  }
+  if (finite(m.weekly_pi96_width_ratio) && m.weekly_pi96_width_ratio > thresholds.maxPi96WidthRatio) {
+    reasons.push(`WeeklyPI96WidthRatio=${m.weekly_pi96_width_ratio.toFixed(4)} > ${thresholds.maxPi96WidthRatio.toFixed(1)}`);
+  }
+  for (const [label, val] of [
+    ['WeeklyPublicQuantileCrossing', m.weekly_quantile_crossing_rate],
+    ['WeeklyOrderedQuantileCrossing', m.weekly_sorted_quantile_crossing_rate],
+    ['WeeklyPostCQRQuantileCrossing', m.weekly_ordered_quantile_crossing_rate],
+    ['WeeklyOrderedMedianSortGapMax', m.weekly_median_sort_gap_max],
+    ['PublicQuantileCrossing', m.quantile_crossing_rate],
+    ['OrderedMedianSortGapMax', m.median_sort_gap_max],
+  ] as const) {
+    if (finite(val) && val > thresholds.maxCrossingRate) {
+      reasons.push(`${label}=${val.toFixed(4)} > ${thresholds.maxCrossingRate}`);
+    }
+  }
+  if (properSkill !== null && properSkill < thresholds.minCrpsSkill) {
+    reasons.push(`WeeklyCRPSSkill=${properSkill.toFixed(4)} < ${thresholds.minCrpsSkill.toFixed(2)} - worse than naive density`);
+  }
+  if (
+    finite(m.weekly_cc_p) &&
+    thresholds.sampleCount >= 80 &&
+    m.weekly_cc_p < thresholds.minCcP &&
+    finite(m.weekly_pi80_coverage) &&
+    (m.weekly_pi80_coverage < 0.65 || m.weekly_pi80_coverage > 0.93)
+  ) {
+    reasons.push(`WeeklyChristoffersenCC_p=${m.weekly_cc_p.toFixed(4)} < ${thresholds.minCcP.toFixed(3)} - severe interval clustering/misspecification`);
+  }
 
-  const anyBreach = breachChecks.some((ok) => !ok);
+  const anyBreach = reasons.length > 0;
   const weeklyPassed = finite(weeklyDa) && weeklyDa >= thresholds.minWeeklyDa;
   const hasSummaryTelemetry =
     finite(weeklyDa) &&
-    (finite(effectiveWeeklySharpe) || finite(m.weekly_pi80_coverage) || finite(m.sharpe_ratio));
+    finite(effectiveWeeklySharpe) &&
+    finite(m.weekly_pi80_coverage);
 
   const warnings: string[] = [];
   if (finite(m.sharpe_ratio) && m.sharpe_ratio < -0.3) {
@@ -153,7 +199,7 @@ export function evaluateClientQualityGate(
     thresholds,
     passed: anyBreach ? false : hasSummaryTelemetry || weeklyPassed ? true : null,
     partial: !anyBreach && !hasSummaryTelemetry && weeklyPassed,
-    reasons: [],
+    reasons,
     warnings,
   };
 }
@@ -198,8 +244,13 @@ export function ModelReliability({
 
   const weekly = m.weekly_directional_accuracy;
   const dailySharpe = m.sharpe_ratio;
+  const hasNetSharpe4bp = finite(m.weekly_multi_offset_net_sharpe_4bp);
   const hasHacSharpe = finite(m.weekly_sharpe_ratio_hac);
-  const weeklySharpe = hasHacSharpe ? m.weekly_sharpe_ratio_hac : m.weekly_sharpe_ratio;
+  const weeklySharpe = hasNetSharpe4bp
+    ? m.weekly_multi_offset_net_sharpe_4bp
+    : hasHacSharpe
+      ? m.weekly_sharpe_ratio_hac
+      : m.weekly_sharpe_ratio;
   const weeklyMaeRatio = m.weekly_mae_vs_naive_zero;
   const predPosRate = m.weekly_pred_positive_rate;
   const actualPosRate = m.weekly_actual_positive_rate;
@@ -360,7 +411,11 @@ export function ModelReliability({
         {finite(weeklySharpe) && (
           <div className="cm-reliability-row">
             <div className="min-w-0 flex-1">
-              <span>{t('reliability.5dSharpe')}</span>
+              <span>
+                {hasNetSharpe4bp
+                  ? (readyLocale === 'tr' ? '5G Net Sharpe (4bp)' : '5D Net Sharpe (4bp)')
+                  : t('reliability.5dSharpe')}
+              </span>
               <small>{t('reliability.sharpeHint', { min: fmt.num(thresholds.minWeeklySharpe, 2) })}</small>
               {weeklySharpeRatio01 !== null && (
                 <div className="mt-1.5 h-1 w-full max-w-[11rem] overflow-hidden rounded-full bg-[var(--cm-border)]" aria-hidden="true">

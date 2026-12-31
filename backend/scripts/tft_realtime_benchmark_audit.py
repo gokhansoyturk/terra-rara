@@ -1160,45 +1160,16 @@ def _circular_block_bootstrap_pvalue(
 
 
 def _christoffersen_cc_pvalue(hits, alpha_cov: float = 0.80) -> float:
-    import numpy as np
-    from scipy.stats import chi2
+    from app.eval_metrics import christoffersen_cc_test
 
-    h = np.asarray(hits, dtype=int).reshape(-1)
-    if len(h) < 20:
-        return 1.0
-    n = len(h)
-    x = int(h.sum())
-    p_hat = np.clip(x / n, 1e-6, 1.0 - 1e-6)
-    lr_uc = -2.0 * (
-        (x * math.log(alpha_cov) + (n - x) * math.log(1.0 - alpha_cov))
-        - (x * math.log(p_hat) + (n - x) * math.log(1.0 - p_hat))
-    )
-    h0, h1 = h[:-1], h[1:]
-    n00 = int(((h0 == 0) & (h1 == 0)).sum())
-    n01 = int(((h0 == 0) & (h1 == 1)).sum())
-    n10 = int(((h0 == 1) & (h1 == 0)).sum())
-    n11 = int(((h0 == 1) & (h1 == 1)).sum())
-    pi0 = (n01 + 1e-6) / max(n00 + n01 + 2e-6, 1e-6)
-    pi1 = (n11 + 1e-6) / max(n10 + n11 + 2e-6, 1e-6)
-    pi = ((n01 + n11) + 1e-6) / max(n00 + n01 + n10 + n11 + 2e-6, 1e-6)
-    ll_ind = (n01 + n11) * math.log(pi) + (n00 + n10) * math.log(1.0 - pi)
-    ll_markov = (
-        n01 * math.log(pi0)
-        + n00 * math.log(1.0 - pi0)
-        + n11 * math.log(pi1)
-        + n10 * math.log(1.0 - pi1)
-    )
-    lr_ind = max(0.0, -2.0 * (ll_ind - ll_markov))
-    return float(1.0 - chi2.cdf(max(0.0, lr_uc) + lr_ind, df=2))
+    _, p_val = christoffersen_cc_test(hits, alpha=1.0 - float(alpha_cov), step=1, combination="cct")
+    return float(p_val)
 
 
 def _winkler_score(y, lo, hi, alpha: float) -> float:
-    import numpy as np
+    from app.eval_metrics import winkler_interval_score
 
-    width = np.maximum(hi - lo, 0.0)
-    pen_lo = np.where(y < lo, (2.0 / alpha) * (lo - y), 0.0)
-    pen_hi = np.where(y > hi, (2.0 / alpha) * (y - hi), 0.0)
-    return float(np.mean(width + pen_lo + pen_hi))
+    return float(winkler_interval_score(y, lo, hi, alpha=float(alpha)))
 
 
 def _fz0_score(y, q_alpha, es_alpha, alpha: float = 0.10, min_es_abs: float = 1e-3) -> float | None:
@@ -1262,14 +1233,35 @@ def aggregate_shards(shard_payloads: list[dict], output_path: Path) -> dict:
     har_mut_diff: Optional[float] = None
     all_folds: list[dict] = []
 
+    def _nan_prop_max(prev: Optional[float], val: float) -> float:
+        if prev is None:
+            return val
+        if not math.isfinite(prev) or not math.isfinite(val):
+            return float("nan")
+        return max(prev, val)
+
+    def _json_sanitize(obj: Any) -> Any:
+        if isinstance(obj, dict):
+            return {k: _json_sanitize(v) for k, v in obj.items()}
+        if isinstance(obj, (list, tuple)):
+            return [_json_sanitize(v) for v in obj]
+        if isinstance(obj, (bool, np.bool_)):
+            return bool(obj)
+        if isinstance(obj, (int, np.integer)):
+            return int(obj)
+        if isinstance(obj, (float, np.floating)):
+            fv = float(obj)
+            return fv if math.isfinite(fv) else None
+        return obj
+
     for payload in shard_payloads:
         if payload.get("kind") == "rt":
             if payload.get("max_leakage_diff") is not None:
-                max_leak_diff = float(payload["max_leakage_diff"])
+                max_leak_diff = _nan_prop_max(max_leak_diff, float(payload["max_leakage_diff"]))
             if payload.get("chronos2_mutant_diff") is not None:
-                c2_mut_diff = float(payload["chronos2_mutant_diff"])
+                c2_mut_diff = _nan_prop_max(c2_mut_diff, float(payload["chronos2_mutant_diff"]))
             if payload.get("har_gjr_mutant_diff") is not None:
-                har_mut_diff = float(payload["har_gjr_mutant_diff"])
+                har_mut_diff = _nan_prop_max(har_mut_diff, float(payload["har_gjr_mutant_diff"]))
             all_events.extend(payload.get("events") or [])
         elif payload.get("kind") == "fold":
             all_folds.extend(payload.get("folds") or [])
@@ -1399,7 +1391,9 @@ def aggregate_shards(shard_payloads: list[dict], output_path: Path) -> dict:
     _es02_all = np.minimum(q02_all - _tail_scale * max(_es02_mult - abs(_z02), 0.0), q02_all)
     es10 = 0.2 * _es02_all + 0.8 * (0.5 * (q02_all + q10_all))
     fz0 = _fz0_score(y_all, q10_all, es10, alpha=0.10)
-    cc_p_noov = _christoffersen_cc_pvalue(hits80_all[::5], alpha_cov=0.80)
+    from app.eval_metrics import christoffersen_cc_test as _cc_test_fn
+
+    _, cc_p_noov = _cc_test_fn(hits80_all, alpha=0.20, step=5, combination="cct")
     frtb_breaches_98 = int(np.sum(y_noov < q02_all[::5]))
     frtb_zone = "GREEN" if frtb_breaches_98 <= 16 else ("AMBER" if frtb_breaches_98 <= 24 else "RED")
     rv20_q75 = float(np.quantile(rv20_all, 0.75))
@@ -1487,24 +1481,103 @@ def aggregate_shards(shard_payloads: list[dict], output_path: Path) -> dict:
         },
     }
 
-    combined = {
-        "config": {
-            "mrmr_top_k": cfg_base.feature_store.mrmr_top_k,
-            "hidden_size": cfg_base.model.hidden_size,
-            "lambda_drift_prior": cfg_base.weekly_loss.lambda_drift_prior,
-            "foundation_weight": cfg_base.foundation_prior.weight,
-        },
-        "suite2_realtime": {"summary": rt_summary, "events": all_events},
-        "suite1_8fold": {"summary": s1_summary, "folds": fold_reports},
-    }
+    try:
+        from app.eval_metrics import (
+            ForecastBundle,
+            black_box_batch_hinge_test,
+            dv_decomposition_metrics,
+            evaluate_four_pillar_protocol,
+            multi_offset_strategy_metrics,
+            pointwise_decomposition,
+            two_half_ic_consistency,
+        )
+
+        sigma_eval = np.maximum(hat_v5_all, 1e-4)
+        mo_4 = multi_offset_strategy_metrics(
+            y_all, q50_all, sigma_eval, horizon=5, cost_bps=4.0, annualisation_days=260.0, sizing="vol_clipped"
+        )
+        mo_8 = multi_offset_strategy_metrics(
+            y_all, q50_all, sigma_eval, horizon=5, cost_bps=8.0, annualisation_days=260.0, sizing="vol_clipped"
+        )
+        half_ic = two_half_ic_consistency(y_all, q50_all)
+        dv_res = dv_decomposition_metrics(y_all, q50_all, sigma=sigma_eval, tau=1.0)
+        pw_res = pointwise_decomposition(y_all, q50_all, sigma=sigma_eval)
+        hinge_res = black_box_batch_hinge_test(
+            y_all, q50_all, sigma_eval, horizon=5, candidate_batches=(16, 32, 64, 128, 256), n_perm=200, seed=42
+        )
+        fp_res = evaluate_four_pillar_protocol(
+            ForecastBundle(
+                name="tft_8fold_unconditional",
+                y=y_all,
+                yhat=q50_all,
+                sigma=sigma_eval,
+                horizon=5,
+                q_mat=wq_all,
+                quantiles=q_levels,
+                q_ref=emp_q_all,
+                target_mode="unconditional",
+                n_trials=8,
+                cost_bps=4.0,
+                sizing="vol_clipped",
+                annualisation_days=260.0,
+                mutant_max_diff=float(max_leak_diff) if max_leak_diff is not None else float("nan"),
+                batch_max_diff=float("nan"),
+            )
+        )
+        s1_summary["anti_tiny_four_pillar"] = {
+            "passed": bool(fp_res.passed),
+            "p1_mutant_audited": max_leak_diff is not None and math.isfinite(max_leak_diff),
+            "p1_batch_audited": False,
+            "statistical_pillars_passed": bool(
+                fp_res.pillar_passed.get("P2_proper")
+                and fp_res.pillar_passed.get("P3_capture")
+                and fp_res.pillar_passed.get("P4_utility")
+            ),
+            "pillars": {k: bool(v) for k, v in fp_res.pillar_passed.items()},
+            "reasons": {k: list(v) for k, v in fp_res.pillar_reasons.items() if v},
+            "dv_decomposition": dv_res,
+            "mean_x_cap": round(float(np.mean(pw_res["x_cap"])), 4),
+            "two_half_ic": half_ic,
+            "batch_hinge": {
+                "flagged_leak": bool(hinge_res["flagged_leak"]),
+                "detected_batch_size": int(hinge_res["detected_batch_size"]),
+                "p_value": round(float(hinge_res["p_value"]), 4),
+            },
+            "multi_offset_4bp": {
+                "mean_net_sharpe": round(float(mo_4["mean_net_sharpe"]), 4),
+                "min_offset_net_sharpe": round(float(mo_4["min_offset_net_sharpe"]), 4),
+                "mean_cer_bps": round(float(mo_4["mean_cer_bps"]), 2),
+            },
+            "multi_offset_8bp": {
+                "mean_net_sharpe": round(float(mo_8["mean_net_sharpe"]), 4),
+                "min_offset_net_sharpe": round(float(mo_8["min_offset_net_sharpe"]), 4),
+            },
+        }
+    except Exception:
+        pass
+
+    combined = _json_sanitize(
+        {
+            "config": {
+                "mrmr_top_k": cfg_base.feature_store.mrmr_top_k,
+                "hidden_size": cfg_base.model.hidden_size,
+                "lambda_drift_prior": cfg_base.weekly_loss.lambda_drift_prior,
+                "foundation_weight": cfg_base.foundation_prior.weight,
+            },
+            "suite2_realtime": {"summary": rt_summary, "events": all_events},
+            "suite1_8fold": {"summary": s1_summary, "folds": fold_reports},
+        }
+    )
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    output_path.write_text(json.dumps(combined, indent=2), encoding="utf-8")
+    output_path.write_text(
+        json.dumps(combined, indent=2, allow_nan=False), encoding="utf-8"
+    )
     print("=== SUITE 2 SUMMARY ===", flush=True)
-    print(json.dumps(rt_summary, indent=2), flush=True)
+    print(json.dumps(combined["suite2_realtime"]["summary"], indent=2, allow_nan=False), flush=True)
     print("=== SUITE 1 SUMMARY ===", flush=True)
-    print(json.dumps(s1_summary, indent=2), flush=True)
+    print(json.dumps(combined["suite1_8fold"]["summary"], indent=2, allow_nan=False), flush=True)
     print("=== PER-FOLD SUMMARY ===", flush=True)
-    print(json.dumps(fold_reports, indent=2), flush=True)
+    print(json.dumps(combined["suite1_8fold"]["folds"], indent=2, allow_nan=False), flush=True)
     return combined
 
 

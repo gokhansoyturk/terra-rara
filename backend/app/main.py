@@ -2077,8 +2077,7 @@ def get_tft_summary(
 ):
     from app.models import TFTModelMetadata
     from app.quality_gate import (
-        evaluate_quality_gate_metric_warnings,
-        evaluate_quality_gate_metrics,
+        evaluate_quality_gate_v2,
     )
     import json
     
@@ -2241,8 +2240,10 @@ def get_tft_summary(
         weekly_no_da = metrics.get("weekly_non_overlapping_da")
         weekly_no_n = metrics.get("weekly_non_overlapping_n")
 
-        passed, reasons = evaluate_quality_gate_metrics(metrics)
-        warnings = evaluate_quality_gate_metric_warnings(metrics)
+        gate_report = evaluate_quality_gate_v2(metrics)
+        passed = gate_report.passed
+        reasons = gate_report.blocking_reasons
+        warnings = gate_report.warnings
 
         gate_metrics = {
             "da": da if da is not None else 0.5,
@@ -2281,6 +2282,18 @@ def get_tft_summary(
             "weekly_non_overlapping_sharpe": weekly_no_sharpe,
             "weekly_non_overlapping_da": weekly_no_da,
             "weekly_non_overlapping_n": weekly_no_n,
+            "weekly_crps_skill": metrics.get("weekly_crps_skill"),
+            "weekly_cc_p": metrics.get("weekly_cc_p"),
+            "weekly_multi_offset_net_sharpe_4bp": metrics.get("weekly_multi_offset_net_sharpe_4bp"),
+            "weekly_multi_offset_min_sharpe_4bp": metrics.get("weekly_multi_offset_min_sharpe_4bp"),
+            "weekly_multi_offset_net_sharpe_8bp": metrics.get("weekly_multi_offset_net_sharpe_8bp"),
+            "weekly_multi_offset_min_sharpe_8bp": metrics.get("weekly_multi_offset_min_sharpe_8bp"),
+            "weekly_two_half_ic_consistent": metrics.get("weekly_two_half_ic_consistent"),
+            "weekly_dsr": metrics.get("weekly_dsr"),
+            "weekly_batch_hinge_flagged": metrics.get("weekly_batch_hinge_flagged"),
+            "weekly_four_pillar_passed": metrics.get("weekly_four_pillar_passed"),
+            "weekly_four_pillar_p1_audited": metrics.get("weekly_four_pillar_p1_audited"),
+            "weekly_statistical_pillars_passed": metrics.get("weekly_statistical_pillars_passed"),
         }.items():
             parsed = _opt_float(value)
             if parsed is not None:
@@ -2298,6 +2311,11 @@ def get_tft_summary(
                 "passed": passed,
                 "reasons": reasons,
                 "warnings": warnings,
+                "tier_status": gate_report.tier_status,
+                "quality_score": gate_report.quality_score,
+                "pi80_low": gate_report.diagnostics.get("pi80_low"),
+                "pi80_high": gate_report.diagnostics.get("pi80_high"),
+                "diagnostics": gate_report.diagnostics,
                 "metrics": gate_metrics,
             }
         }

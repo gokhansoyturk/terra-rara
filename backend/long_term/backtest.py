@@ -11,7 +11,9 @@ import pandas as pd
 from scipy import stats
 
 from app.eval_metrics import (
+    ForecastBundle,
     balanced_directional_accuracy,
+    black_box_batch_hinge_test,
     certainty_equivalent_return_bps,
     christoffersen_cc_test,
     clark_west_hac_test,
@@ -19,13 +21,17 @@ from app.eval_metrics import (
     crps_skill,
     deflated_sharpe_ratio,
     dv_decomposition_metrics,
+    evaluate_four_pillar_protocol,
     fz0_loss,
     high_conviction_directional_accuracy,
+    hurdle_two_pillar_score,
     lins_concordance_correlation,
     magnitude_aware_hit_metrics,
     mincer_zarnowitz_diagnostics,
+    multi_offset_strategy_metrics,
     pesaran_timmermann_test,
     scenario_active_metrics,
+    two_half_ic_consistency,
     var_es_from_quantiles,
     vol_sized_portfolio_returns,
     winkler_skill,
@@ -305,6 +311,8 @@ def run_horizon_walk_forward(
     params: LongTermModelParams = DEFAULT_PARAMS,
     n_folds: int = 10,
     min_train_weeks: Optional[int] = None,
+    mutant_max_diff: Optional[float] = None,
+    batch_max_diff: Optional[float] = None,
 ) -> Optional[WalkForwardHorizonResult]:
     spec: HorizonSpec = frame.spec
     H = spec.weeks
@@ -483,15 +491,99 @@ def run_horizon_walk_forward(
     crps_sk = crps_skill(y, q_arr, q_zero, QUANTILE_LEVELS)
     wink_sk = winkler_skill(y, q_arr[:, 0], q_arr[:, 4], q_zero[:, 0], q_zero[:, 4], alpha=0.20)
     hits_80 = (y >= q_arr[:, 0]) & (y <= q_arr[:, 4])
-    _, cc_p = christoffersen_cc_test(hits_80, alpha=0.20, step=max(1, int(H)))
+    _, cc_p = christoffersen_cc_test(hits_80, alpha=0.20, step=max(1, int(H)), combination="cct")
     _, mz_b, _ = mincer_zarnowitz_diagnostics(y, p)
-    _, pt_p = pesaran_timmermann_test(y, p)
+    _, pt_p = pesaran_timmermann_test(y, p, step=max(1, int(H)))
     _, cw_p = clark_west_hac_test(y, p, zero_ref, nlags=max(1, H))
     bal_da = balanced_directional_accuracy(y, p)
+    ann_days = float(spec.annualisation) * float(H)
+    sigma_safe = np.maximum(sigma_h_arr, 1e-4)
+    mo_4bp = multi_offset_strategy_metrics(
+        y, p, sigma_safe, horizon=H, cost_bps=4.0, annualisation_days=ann_days, sizing="vol_clipped"
+    )
+    mo_8bp = multi_offset_strategy_metrics(
+        y, p, sigma_safe, horizon=H, cost_bps=8.0, annualisation_days=ann_days, sizing="vol_clipped"
+    )
+    half_ic = two_half_ic_consistency(y, p)
     port_r = vol_sized_portfolio_returns(y, p, sigma_h_arr, cost_bps=10.0)
-    dcer_bps = certainty_equivalent_return_bps(port_r, spec.annualisation, nlags=max(1, H))
-    dsr_val = deflated_sharpe_ratio(
-        sized_sharpe, port_r, n_trials=12, annualisation=spec.annualisation, effective_n=max(int(no.size), 6)
+    dcer_bps = certainty_equivalent_return_bps(
+        port_r, spec.annualisation, nlags=max(1, H), step=max(1, int(H))
+    )
+    offset_dsrs = [
+        deflated_sharpe_ratio(
+            sr_obs=float(d["sharpe"]),
+            returns=r,
+            n_trials=12,
+            annualisation=float(mo_4bp["annualisation_blocks"]),
+            effective_n=len(r),
+        )
+        for d, r in zip(mo_4bp["per_offset"], mo_4bp["offset_returns"])
+        if len(r) >= 4
+    ]
+    if offset_dsrs:
+        dsr_val = float(np.mean(offset_dsrs))
+    else:
+        dsr_val = deflated_sharpe_ratio(
+            sized_sharpe, port_r, n_trials=12, annualisation=spec.annualisation, effective_n=max(int(no.size), 6)
+        )
+    p_pos_lt = np.clip(proba[:, 2] + 0.5 * proba[:, 1], 1e-6, 1.0 - 1e-6)
+    theta_pos_lt = np.maximum(0.5 * (p + q_arr[:, 3]), 0.0)
+    theta_neg_lt = np.minimum(0.5 * (p + q_arr[:, 1]), 0.0)
+    hurdle_lt = hurdle_two_pillar_score(y, p_pos_lt, theta_pos_lt, theta_neg_lt, sigma_safe)
+    batch_hinge_flagged: Optional[bool] = None
+    batch_hinge_p: Optional[float] = None
+    try:
+        hinge_batches = tuple(
+            b for b in (16, 32, 64, 128) if b >= 2 * H + 2 and len(y) >= 4 * b
+        )
+        if hinge_batches:
+            hinge_res = black_box_batch_hinge_test(
+                y, p, sigma_safe, horizon=H, candidate_batches=hinge_batches, n_perm=200, seed=42
+            )
+            batch_hinge_flagged = bool(hinge_res["flagged_leak"])
+            batch_hinge_p = round(float(hinge_res["p_value"]), 4)
+    except Exception:
+        pass
+    def _opt_round(val: Optional[float], digits: int) -> Optional[float]:
+        if val is None:
+            return None
+        try:
+            fv = float(val)
+        except (TypeError, ValueError):
+            return None
+        return round(fv, digits) if math.isfinite(fv) else None
+
+    p1_audited = (
+        mutant_max_diff is not None
+        and batch_max_diff is not None
+        and math.isfinite(float(mutant_max_diff))
+        and math.isfinite(float(batch_max_diff))
+    )
+    m_diff = float(mutant_max_diff) if mutant_max_diff is not None else float("nan")
+    b_diff = float(batch_max_diff) if batch_max_diff is not None else float("nan")
+    fp_uncond = evaluate_four_pillar_protocol(
+        ForecastBundle(
+            name=f"lt_{spec.key}_unconditional",
+            y=y,
+            yhat=p,
+            sigma=sigma_safe,
+            horizon=H,
+            q_mat=q_arr,
+            quantiles=QUANTILE_LEVELS,
+            q_ref=q_zero,
+            target_mode="unconditional",
+            mutant_max_diff=m_diff,
+            batch_max_diff=b_diff,
+            n_trials=12,
+            cost_bps=4.0,
+            sizing="vol_clipped",
+            annualisation_days=ann_days,
+        )
+    )
+    stat_pillars_ok = bool(
+        fp_uncond.pillar_passed.get("P2_proper")
+        and fp_uncond.pillar_passed.get("P3_capture")
+        and fp_uncond.pillar_passed.get("P4_utility")
     )
     ccc_val = lins_concordance_correlation(y, p)
     hi_conv_da = high_conviction_directional_accuracy(y, p, top_quantile=0.40)
@@ -503,6 +595,31 @@ def run_horizon_walk_forward(
         directional_accuracy(y[cons_mask], p[cons_mask])
         if int(np.sum(cons_mask)) >= 5
         else da_all
+    )
+    scen_mid_arr = np.where(
+        cons_mask,
+        np.where(p >= 0.0, 0.5 * (p + q_arr[:, 3]), 0.5 * (p + q_arr[:, 1])),
+        0.0,
+    )
+    fp_actionable = evaluate_four_pillar_protocol(
+        ForecastBundle(
+            name=f"lt_{spec.key}_actionable",
+            y=y,
+            yhat=scen_mid_arr,
+            sigma=sigma_safe,
+            horizon=H,
+            q_mat=q_arr,
+            quantiles=QUANTILE_LEVELS,
+            q_ref=q_zero,
+            p_pos=p_pos_lt,
+            target_mode="actionable",
+            mutant_max_diff=m_diff,
+            batch_max_diff=b_diff,
+            n_trials=12,
+            cost_bps=4.0,
+            sizing="vol_clipped",
+            annualisation_days=ann_days,
+        )
     )
     mag_metrics = magnitude_aware_hit_metrics(y, p, spec.key)
     scen_metrics = scenario_active_metrics(
@@ -568,6 +685,14 @@ def run_horizon_walk_forward(
             "auc_cap": round(dv_metrics["auc_cap"], 4),
             "fz0_loss_05": fz0_rounded,
             "shrinkage_regime": shrink_regime,
+            "multi_offset_net_sharpe_4bp": _opt_round(mo_4bp["mean_net_sharpe"], 4),
+            "multi_offset_min_sharpe_4bp": _opt_round(mo_4bp["min_offset_net_sharpe"], 4),
+            "multi_offset_net_sharpe_8bp": _opt_round(mo_8bp["mean_net_sharpe"], 4),
+            "multi_offset_min_sharpe_8bp": _opt_round(mo_8bp["min_offset_net_sharpe"], 4),
+            "multi_offset_cer_bps_4bp": _opt_round(mo_4bp["mean_cer_bps"], 2),
+            "two_half_ic_consistent": bool(half_ic["both_positive"]),
+            "four_pillar_passed": bool(fp_uncond.passed),
+            "batch_hinge_flagged": batch_hinge_flagged,
         },
         spec.key,
     )
@@ -608,23 +733,42 @@ def run_horizon_walk_forward(
         cw_p_value=round(cw_p, 4),
         balanced_da=round(bal_da, 4),
         delta_cer_bps=round(dcer_bps, 2),
-        dsr=round(dsr_val, 4),
-        ccc=round(ccc_val, 4),
-        high_conviction_da=round(hi_conv_da, 4),
-        consensus_active_da=round(cons_active_da, 4),
-        consensus_active_coverage=round(cons_active_cov, 4),
+        dsr=_opt_round(dsr_val, 4),
+        ccc=_opt_round(ccc_val, 4),
+        high_conviction_da=_opt_round(hi_conv_da, 4),
+        consensus_active_da=_opt_round(cons_active_da, 4),
+        consensus_active_coverage=_opt_round(cons_active_cov, 4),
         real_hit_40=mag_metrics["real_hit_40"],
         big_real_hit_40=mag_metrics["big_real_hit_40"],
         tiny_false_hit_rate=mag_metrics["tiny_false_hit_rate"],
         r2_zero=mag_metrics["r2_zero"],
         scenario_rh40=scen_metrics["scenario_mid_rh40"],
         scenario_profit_factor=scen_metrics["scenario_profit_factor"],
-        dv_capture_share=round(dv_metrics["dv_capture_share"], 4),
-        dv_tiny_illusion_share=round(dv_metrics["dv_tiny_illusion_share"], 4),
-        dv_overshoot_share=round(dv_metrics["dv_overshoot_share"], 4),
-        auc_cap=round(dv_metrics["auc_cap"], 4),
-        fz0_loss_05=fz0_rounded,
+        dv_capture_share=_opt_round(dv_metrics["dv_capture_share"], 4),
+        dv_tiny_illusion_share=_opt_round(dv_metrics["dv_tiny_illusion_share"], 4),
+        dv_overshoot_share=_opt_round(dv_metrics["dv_overshoot_share"], 4),
+        auc_cap=_opt_round(dv_metrics["auc_cap"], 4),
+        fz0_loss_05=_opt_round(fz0_rounded, 4),
         shrinkage_regime=shrink_regime,
+        multi_offset_net_sharpe_4bp=_opt_round(mo_4bp["mean_net_sharpe"], 4),
+        multi_offset_min_sharpe_4bp=_opt_round(mo_4bp["min_offset_net_sharpe"], 4),
+        multi_offset_net_sharpe_8bp=_opt_round(mo_8bp["mean_net_sharpe"], 4),
+        multi_offset_min_sharpe_8bp=_opt_round(mo_8bp["min_offset_net_sharpe"], 4),
+        multi_offset_cer_bps_4bp=_opt_round(mo_4bp["mean_cer_bps"], 2),
+        two_half_h1_ic=_opt_round(half_ic["h1_ic"], 4),
+        two_half_h2_ic=_opt_round(half_ic["h2_ic"], 4),
+        two_half_ic_consistent=bool(half_ic["both_positive"]),
+        hurdle_brier=_opt_round(hurdle_lt["brier"], 5),
+        hurdle_excursion_mse_z=_opt_round(hurdle_lt["excursion_mse_z"], 5),
+        hurdle_total=_opt_round(hurdle_lt["hurdle_total"], 5),
+        batch_hinge_flagged=batch_hinge_flagged,
+        batch_hinge_p_value=batch_hinge_p,
+        four_pillar_passed=bool(fp_uncond.passed),
+        four_pillar_p1_audited=p1_audited,
+        statistical_pillars_passed=stat_pillars_ok,
+        four_pillar_pillars={k: bool(v) for k, v in fp_uncond.pillar_passed.items()},
+        four_pillar_reasons={k: list(v) for k, v in fp_uncond.pillar_reasons.items() if v},
+        actionable_four_pillar_passed=bool(fp_actionable.passed),
         quality_gate_passed=gate_report.passed,
         quality_gate_score=gate_report.quality_score,
         quality_gate_reasons=gate_report.blocking_reasons,

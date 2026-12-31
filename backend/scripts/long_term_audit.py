@@ -169,8 +169,8 @@ def format_markdown_summary(audit_payload: dict[str, Any]) -> str:
 
     lines.extend(
         [
-            "| Horizon | Stance | Scenario / Hold Zone | Invalidation | q50 Median | OOS DA | NO-DA | MAE/0 | CRPS | CapSh | MZb | RH40 | ScenRH40 | PF | CCC | R² | PI80 | Gate |",
-            "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+            "| Horizon | Stance | Scenario / Hold Zone | Invalidation | q50 Median | OOS DA | NO-DA | MAE/0 | CRPS | CapSh | MZb | NetSR(4bp) | MinOffSR | 2HalfIC | 4P | RH40 | ScenRH40 | PF | CCC | R² | PI80 | Gate |",
+            "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
         ]
     )
 
@@ -192,11 +192,22 @@ def format_markdown_summary(audit_payload: dict[str, Any]) -> str:
         scen_rh40 = val.get("scenario_rh40")
         gate_label = f"{'PASS' if gate.get('passed') else 'FAIL'} ({_fmt_num(gate.get('quality_score'), 1)})"
 
+        two_half_raw = val.get("two_half_ic_consistent")
+        two_half_str = "PASS" if two_half_raw is True else ("FAIL" if two_half_raw is False else "n/a")
+        fp_raw = val.get("four_pillar_passed")
+        p1_aud = val.get("four_pillar_p1_audited")
+        stat_ok = val.get("statistical_pillars_passed")
+        if p1_aud is False and stat_ok is not None:
+            fp_str = "3P:PASS" if stat_ok is True else "3P:FAIL"
+        else:
+            fp_str = "PASS" if fp_raw is True else ("FAIL" if fp_raw is False else "n/a")
         lines.append(
             f"| **{hkey}** | `{stance}` | {zone} | {inv_str} | {q50_str} | "
             f"{_fmt_pct(val.get('directional_accuracy'), 1)} | {_fmt_pct(val.get('non_overlapping_da'), 1)} | "
             f"{_fmt_num(val.get('mae_vs_naive_zero'), 4)} | {_fmt_num(val.get('crps_skill'), 4, True)} | "
             f"{_fmt_pct(val.get('dv_capture_share'), 1)} | {_fmt_num(val.get('mz_beta'), 2)} | "
+            f"{_fmt_num(val.get('multi_offset_net_sharpe_4bp'), 2, True)} | {_fmt_num(val.get('multi_offset_min_sharpe_4bp'), 2, True)} | "
+            f"{two_half_str} | {fp_str} | "
             f"{_fmt_pct(rh40, 1)} | {_fmt_pct(scen_rh40, 1)} | {_fmt_num(val.get('scenario_profit_factor'), 2)} | "
             f"{_fmt_num(val.get('ccc'), 3, True)} | {_fmt_pct(val.get('r2_zero'), 1, True)} | "
             f"{_fmt_pct(val.get('pi80_coverage'), 0)} | `{gate_label}` |"

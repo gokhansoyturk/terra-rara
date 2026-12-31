@@ -110,6 +110,22 @@ def main() -> int:
         f"PT_p={_fmt(diag.get('weekly_pt_p'))} "
         f"ShrinkageRegime={diag.get('weekly_shrinkage_regime') or 'n/a'}"
     )
+    fp_aud = diag.get("four_pillar_p1_audited")
+    stat_ok = diag.get("statistical_pillars_passed")
+    if fp_aud is False and stat_ok is not None:
+        fp_label = f"3P:{'PASS' if stat_ok else 'FAIL'} (P1 unaudited)"
+    else:
+        fp_label = str(diag.get("four_pillar_passed"))
+    print(
+        "anti-tiny-eval Four-Pillar & utility: "
+        f"4P={fp_label} "
+        f"NetSR4bp={_fmt(diag.get('multi_offset_net_sharpe_4bp'))} "
+        f"NetSR8bp={_fmt(diag.get('multi_offset_net_sharpe_8bp'))} "
+        f"MinOffSR4bp={_fmt(diag.get('multi_offset_min_sharpe_4bp'))} "
+        f"2HalfIC={diag.get('two_half_ic_consistent')} "
+        f"DSR={_fmt(diag.get('weekly_dsr'))} "
+        f"BatchHinge={diag.get('batch_hinge_flagged')}"
+    )
     tac_metrics = data.get("tactical_5d_test_metrics")
     if isinstance(tac_metrics, dict) and tac_metrics:
         print(

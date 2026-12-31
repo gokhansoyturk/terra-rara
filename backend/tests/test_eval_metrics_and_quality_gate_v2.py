@@ -196,11 +196,20 @@ def test_long_term_quality_gate_anti_benchmaxxing_and_edge():
     assert rep_ok.passed is True
     assert rep_ok.quality_score > 60.0
 
-    # Benchmaxxing collapse (MagRatio < 0.08) is explicitly blocked even with good MAE/DA
-    rep_collapse = evaluate_long_term_quality_gate({**good_lt, "magnitude_ratio": 0.04}, "60D")
+    # Structural ZeroCollapse (MagRatio < 0.02) is explicitly blocked even with good MAE/DA
+    rep_collapse = evaluate_long_term_quality_gate({**good_lt, "magnitude_ratio": 0.01}, "60D")
     assert rep_collapse.passed is False
     assert rep_collapse.tier_status["probabilistic"] == "FAIL"
-    assert any("BenchmaxxingCollapse" in r for r in rep_collapse.blocking_reasons)
+    assert any("ZeroCollapse" in r for r in rep_collapse.blocking_reasons)
+
+    # EXCESS_SHRINKAGE with tiny mag_ratio < 0.08 is also blocked (even without blind MagRatio < 0.08 rule)
+    rep_excess_mag = evaluate_long_term_quality_gate(
+        {**good_lt, "magnitude_ratio": 0.04, "dispersion_ratio": 0.04, "pearson_r": 0.16, "mz_beta": 1.6, "dv_tiny_illusion_share": 0.92},
+        "60D",
+    )
+    assert rep_excess_mag.passed is False
+    assert rep_excess_mag.tier_status["probabilistic"] == "FAIL"
+    assert any("ExcessShrinkage" in r for r in rep_excess_mag.blocking_reasons)
 
     # Worse than RW density (crps_skill < -0.04) is blocked
     rep_crps_fail = evaluate_long_term_quality_gate({**good_lt, "crps_skill": -0.08}, "60D")
@@ -281,7 +290,29 @@ def test_magnitude_aware_hit_and_scenario_active_anti_benchmaxxing():
     assert scen_low["active_coverage"] == pytest.approx(0.125)
     assert scen_low["scenario_mid_rh40"] == 0.0
 
-    # Extreme tiny benchmaxxing is ALWAYS blocked by Tier 2 even when scenario_rh40 looks high
+    # Theorem-1 compliant: RealHit40/TinyFalseHit alone does NOT block an unconditional Rational Bayes model
+    gate_bayes_ok = evaluate_long_term_quality_gate(
+        {
+            "n_purged_oos_samples": 120,
+            "directional_accuracy": 0.56,
+            "mae_vs_naive_zero": 0.99,
+            "pi80_coverage": 0.80,
+            "sharpe_ratio": 0.20,
+            "magnitude_ratio": 0.16,
+            "dispersion_ratio": 0.16,
+            "pearson_r": 0.16,
+            "mz_beta": 1.0,
+            "real_hit_40": 0.08,
+            "tiny_false_hit_rate": 0.68,
+            "scenario_rh40": 0.45,
+        },
+        "60D",
+    )
+    assert gate_bayes_ok.passed is True
+    assert gate_bayes_ok.diagnostics["shrinkage_regime"] == "RATIONAL_BAYES"
+    assert any("Theorem1RationalBayesShrinkage" in w for w in gate_bayes_ok.warnings)
+
+    # Pathological Type-II EXCESS_SHRINKAGE IS blocked even when scenario_rh40 looks high
     gate_fail = evaluate_long_term_quality_gate(
         {
             "n_purged_oos_samples": 120,
@@ -289,7 +320,11 @@ def test_magnitude_aware_hit_and_scenario_active_anti_benchmaxxing():
             "mae_vs_naive_zero": 0.99,
             "pi80_coverage": 0.80,
             "sharpe_ratio": 0.20,
-            "magnitude_ratio": 0.10,
+            "magnitude_ratio": 0.06,
+            "dispersion_ratio": 0.05,
+            "pearson_r": 0.18,
+            "mz_beta": 4.2,
+            "dv_tiny_illusion_share": 0.91,
             "real_hit_40": 0.08,
             "tiny_false_hit_rate": 0.68,
             "scenario_rh40": 0.45,
@@ -299,7 +334,7 @@ def test_magnitude_aware_hit_and_scenario_active_anti_benchmaxxing():
     assert gate_fail.passed is False
     assert any("TinyBenchmaxxing" in r for r in gate_fail.blocking_reasons)
 
-    # Non-collapsed point median (real_hit_40 >= 0.12) avoids hard blocker while keeping TinyFalseHit warning
+    # Non-collapsed point median (real_hit_40 >= 0.12) avoids hard blocker while keeping shrinkage diagnostic
     gate_warn_only = evaluate_long_term_quality_gate(
         {
             "n_purged_oos_samples": 120,
@@ -315,7 +350,6 @@ def test_magnitude_aware_hit_and_scenario_active_anti_benchmaxxing():
         "60D",
     )
     assert gate_warn_only.passed is True
-    assert any("TinyFalseHit" in w for w in gate_warn_only.warnings)
 
 
 def test_cer_overlapping_returns_no_variance_explosion_and_christoffersen_multistep():

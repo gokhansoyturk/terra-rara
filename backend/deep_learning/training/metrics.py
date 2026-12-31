@@ -11,6 +11,8 @@ matters in a trading context:
 
 from __future__ import annotations
 
+import math
+
 import numpy as np
 import pandas as pd
 import torch
@@ -1361,6 +1363,9 @@ def compute_weekly_metrics(
     empirical_train_weekly: np.ndarray | None = None,
     already_ordered: bool = False,
     skew_tilt: np.ndarray | None = None,
+    n_trials: int = 5,
+    mutant_max_diff: float | None = None,
+    batch_max_diff: float | None = None,
 ) -> dict[str, float]:
     """
     Compute weekly-first metrics from a daily log-return path using RSS quantile
@@ -1419,6 +1424,14 @@ def compute_weekly_metrics(
     )
 
     weekly_metrics = {f"weekly_{k}": v for k, v in metrics.items()}
+    # Overlap-adjusted Wilson CI for multi-day weekly returns (effective independent n = N / H)
+    if len(weekly_actual) > 0:
+        n_eff_w = max(1, int(round(len(weekly_actual) / max(int(horizon), 1))))
+        hits_eff_w = int(round(float(weekly_metrics["weekly_directional_accuracy"]) * n_eff_w))
+        ci_lo_w, ci_hi_w = wilson_interval(hits_eff_w, n_eff_w)
+        weekly_metrics["weekly_directional_accuracy_ci_low"] = ci_lo_w
+        weekly_metrics["weekly_directional_accuracy_ci_high"] = ci_hi_w
+        weekly_metrics["weekly_directional_accuracy_n"] = float(n_eff_w)
     if len(weekly_pred):
         weekly_metrics["weekly_pred_positive_rate"] = float(np.mean(weekly_pred > 0))
         weekly_metrics["weekly_actual_positive_rate"] = float(np.mean(weekly_actual > 0))
@@ -1537,16 +1550,22 @@ def compute_weekly_metrics(
 
     # Probabilistic proper-score, calibration, Mincer-Zarnowitz & econometric utility diagnostics
     from app.eval_metrics import (
+        ForecastBundle,
         balanced_directional_accuracy,
+        black_box_batch_hinge_test,
         certainty_equivalent_return_bps,
         christoffersen_cc_test,
         clark_west_hac_test,
         crps_from_quantiles,
         crps_skill,
+        deflated_sharpe_ratio,
         dv_decomposition_metrics,
+        evaluate_four_pillar_protocol,
         fz0_loss,
         mincer_zarnowitz_diagnostics,
+        multi_offset_strategy_metrics,
         pesaran_timmermann_test,
+        two_half_ic_consistency,
         var_es_from_quantiles,
         vol_sized_portfolio_returns,
         winkler_skill,
@@ -1554,6 +1573,9 @@ def compute_weekly_metrics(
 
     qs_tuple = tuple(float(q) for q in quantiles)
     nlags_h = max(1, horizon - 1) if horizon > 1 else 1
+    h_step = max(1, int(horizon))
+    ann_days_eff = float(effective_annualisation) * float(h_step)
+    eff_n_trials = max(int(n_trials), 1)
     if len(weekly_actual) > 0 and len(ref_sample) > 0:
         emp_q_mat = np.repeat(
             np.quantile(ref_sample, list(quantiles)).reshape(1, -1),
@@ -1576,14 +1598,14 @@ def compute_weekly_metrics(
         hits_80 = (weekly_actual >= weekly_quantiles[:, q10_idx]) & (
             weekly_actual <= weekly_quantiles[:, q90_idx]
         )
-        _, cc_p = christoffersen_cc_test(hits_80, alpha=0.20, step=max(1, int(horizon)))
+        _, cc_p = christoffersen_cc_test(hits_80, alpha=0.20, step=h_step, combination="cct")
         weekly_metrics["weekly_cc_p"] = cc_p
         mz_a, mz_b, mz_r2 = mincer_zarnowitz_diagnostics(weekly_actual, weekly_pred)
         weekly_metrics["weekly_mz_alpha"] = mz_a
         weekly_metrics["weekly_mz_beta"] = mz_b
         weekly_metrics["weekly_mz_r2"] = mz_r2
         weekly_metrics["weekly_balanced_da"] = balanced_directional_accuracy(weekly_actual, weekly_pred)
-        pt_stat, pt_p = pesaran_timmermann_test(weekly_actual, weekly_pred)
+        pt_stat, pt_p = pesaran_timmermann_test(weekly_actual, weekly_pred, step=h_step)
         weekly_metrics["weekly_pt_stat"] = pt_stat
         weekly_metrics["weekly_pt_p"] = pt_p
         cw_stat, cw_p = clark_west_hac_test(weekly_actual, weekly_pred, zero_ref, nlags=nlags_h)
@@ -1596,7 +1618,7 @@ def compute_weekly_metrics(
         )
         port_r = vol_sized_portfolio_returns(weekly_actual, weekly_pred, scale_arr, cost_bps=10.0)
         weekly_metrics["weekly_delta_cer_bps"] = certainty_equivalent_return_bps(
-            port_r, annualisation=effective_annualisation, nlags=nlags_h
+            port_r, annualisation=effective_annualisation, nlags=nlags_h, step=h_step
         )
         dv_sigma = scale_arr
         if realized_vol is not None:
@@ -1616,6 +1638,114 @@ def compute_weekly_metrics(
         fz0 = fz0_loss(weekly_actual, v05, e05, alpha=0.05)
         if fz0 is not None:
             weekly_metrics["weekly_fz0_loss_05"] = float(fz0)
+
+        # anti-tiny-eval>=1.1.3 Multi-offset post-cost utility, 2-half IC, DSR, 4-Pillar, Batch Hinge
+        mo_4 = multi_offset_strategy_metrics(
+            weekly_actual,
+            weekly_pred,
+            dv_sigma,
+            horizon=h_step,
+            cost_bps=4.0,
+            annualisation_days=ann_days_eff,
+            sizing="vol_clipped",
+        )
+        mo_8 = multi_offset_strategy_metrics(
+            weekly_actual,
+            weekly_pred,
+            dv_sigma,
+            horizon=h_step,
+            cost_bps=8.0,
+            annualisation_days=ann_days_eff,
+            sizing="vol_clipped",
+        )
+        weekly_metrics["weekly_multi_offset_net_sharpe_4bp"] = float(mo_4["mean_net_sharpe"])
+        weekly_metrics["weekly_multi_offset_min_sharpe_4bp"] = float(mo_4["min_offset_net_sharpe"])
+        weekly_metrics["weekly_multi_offset_cer_bps_4bp"] = float(mo_4["mean_cer_bps"])
+        weekly_metrics["weekly_multi_offset_profit_factor_4bp"] = float(mo_4["mean_profit_factor"])
+        weekly_metrics["weekly_multi_offset_max_drawdown_4bp"] = float(mo_4["mean_max_drawdown"])
+        weekly_metrics["weekly_multi_offset_net_sharpe_8bp"] = float(mo_8["mean_net_sharpe"])
+        weekly_metrics["weekly_multi_offset_min_sharpe_8bp"] = float(mo_8["min_offset_net_sharpe"])
+
+        half_ic = two_half_ic_consistency(weekly_actual, weekly_pred)
+        weekly_metrics["weekly_two_half_h1_ic"] = float(half_ic["h1_ic"])
+        weekly_metrics["weekly_two_half_h2_ic"] = float(half_ic["h2_ic"])
+        weekly_metrics["weekly_two_half_ic_consistent"] = 1.0 if half_ic["both_positive"] else 0.0
+
+        offset_dsrs = [
+            deflated_sharpe_ratio(
+                sr_obs=float(d["sharpe"]),
+                returns=r,
+                n_trials=eff_n_trials,
+                annualisation=float(mo_4["annualisation_blocks"]),
+                effective_n=len(r),
+            )
+            for d, r in zip(mo_4["per_offset"], mo_4["offset_returns"])
+            if len(r) >= 4
+        ]
+        if offset_dsrs:
+            weekly_metrics["weekly_dsr"] = float(np.mean(offset_dsrs))
+
+        try:
+            p1_aud = (
+                mutant_max_diff is not None
+                and batch_max_diff is not None
+                and math.isfinite(float(mutant_max_diff))
+                and math.isfinite(float(batch_max_diff))
+            )
+            m_diff = float(mutant_max_diff) if mutant_max_diff is not None else float("nan")
+            b_diff = float(batch_max_diff) if batch_max_diff is not None else float("nan")
+            fp_res = evaluate_four_pillar_protocol(
+                ForecastBundle(
+                    name="tft_5d_unconditional",
+                    y=weekly_actual,
+                    yhat=weekly_pred,
+                    sigma=dv_sigma,
+                    horizon=h_step,
+                    q_mat=weekly_quantiles,
+                    quantiles=qs_tuple,
+                    q_ref=emp_q_mat,
+                    target_mode="unconditional",
+                    mutant_max_diff=m_diff,
+                    batch_max_diff=b_diff,
+                    n_trials=eff_n_trials,
+                    cost_bps=4.0,
+                    sizing="vol_clipped",
+                    annualisation_days=ann_days_eff,
+                )
+            )
+            weekly_metrics["weekly_four_pillar_passed"] = 1.0 if fp_res.passed else 0.0
+            weekly_metrics["weekly_four_pillar_p1_audited"] = 1.0 if p1_aud else 0.0
+            weekly_metrics["weekly_p1_leakage_passed"] = 1.0 if fp_res.pillar_passed.get("P1_leakage") else 0.0
+            weekly_metrics["weekly_p2_proper_passed"] = 1.0 if fp_res.pillar_passed.get("P2_proper") else 0.0
+            weekly_metrics["weekly_p3_capture_passed"] = 1.0 if fp_res.pillar_passed.get("P3_capture") else 0.0
+            weekly_metrics["weekly_p4_utility_passed"] = 1.0 if fp_res.pillar_passed.get("P4_utility") else 0.0
+            stat_ok = bool(
+                fp_res.pillar_passed.get("P2_proper")
+                and fp_res.pillar_passed.get("P3_capture")
+                and fp_res.pillar_passed.get("P4_utility")
+            )
+            weekly_metrics["weekly_statistical_pillars_passed"] = 1.0 if stat_ok else 0.0
+        except Exception:
+            pass
+
+        try:
+            hinge_batches = tuple(
+                b for b in (16, 32, 64, 128) if b >= 2 * h_step + 2 and len(weekly_actual) >= 4 * b
+            )
+            if hinge_batches:
+                hinge_res = black_box_batch_hinge_test(
+                    weekly_actual,
+                    weekly_pred,
+                    dv_sigma,
+                    horizon=h_step,
+                    candidate_batches=hinge_batches,
+                    n_perm=200,
+                    seed=42,
+                )
+                weekly_metrics["weekly_batch_hinge_flagged"] = 1.0 if hinge_res["flagged_leak"] else 0.0
+                weekly_metrics["weekly_batch_hinge_p_value"] = float(hinge_res["p_value"])
+        except Exception:
+            pass
     else:
         weekly_metrics["weekly_crps"] = 0.0
         weekly_metrics["weekly_crps_skill"] = 0.0
@@ -1636,6 +1766,23 @@ def compute_weekly_metrics(
         weekly_metrics["weekly_auc_cap"] = 0.0
         weekly_metrics["weekly_cmdv"] = 0.0
         weekly_metrics["weekly_dispersion_ratio"] = 0.0
+        weekly_metrics["weekly_multi_offset_net_sharpe_4bp"] = 0.0
+        weekly_metrics["weekly_multi_offset_min_sharpe_4bp"] = 0.0
+        weekly_metrics["weekly_multi_offset_cer_bps_4bp"] = 0.0
+        weekly_metrics["weekly_multi_offset_profit_factor_4bp"] = 1.0
+        weekly_metrics["weekly_multi_offset_max_drawdown_4bp"] = 0.0
+        weekly_metrics["weekly_multi_offset_net_sharpe_8bp"] = 0.0
+        weekly_metrics["weekly_multi_offset_min_sharpe_8bp"] = 0.0
+        weekly_metrics["weekly_two_half_h1_ic"] = 0.0
+        weekly_metrics["weekly_two_half_h2_ic"] = 0.0
+        weekly_metrics["weekly_two_half_ic_consistent"] = 0.0
+        weekly_metrics["weekly_four_pillar_passed"] = 0.0
+        weekly_metrics["weekly_four_pillar_p1_audited"] = 0.0
+        weekly_metrics["weekly_p1_leakage_passed"] = 0.0
+        weekly_metrics["weekly_p2_proper_passed"] = 0.0
+        weekly_metrics["weekly_p3_capture_passed"] = 0.0
+        weekly_metrics["weekly_p4_utility_passed"] = 0.0
+        weekly_metrics["weekly_statistical_pillars_passed"] = 0.0
 
     weekly_metrics["weekly_sample_count"] = int(len(weekly_actual))
     return weekly_metrics
@@ -1661,6 +1808,9 @@ def evaluate_quantile_predictions(
     empirical_train_weekly: np.ndarray | None = None,
     already_ordered: bool = False,
     skew_tilt: np.ndarray | None = None,
+    n_trials: int = 5,
+    mutant_max_diff: float | None = None,
+    batch_max_diff: float | None = None,
 ) -> dict[str, float]:
     """
     Evaluate multi-horizon quantile predictions through the production metric path.
@@ -1735,6 +1885,7 @@ def evaluate_quantile_predictions(
         "quantiles": quantiles,
         "horizon": horizon,
         "already_ordered": already_ordered,
+        "n_trials": max(int(n_trials), 1),
     }
     if weekly_cqr_params is not None:
         weekly_metrics_kwargs["weekly_cqr_params"] = weekly_cqr_params
@@ -1744,6 +1895,10 @@ def evaluate_quantile_predictions(
         weekly_metrics_kwargs["skew_tilt"] = np.asarray(skew_tilt, dtype=np.float64).reshape(-1)[:n_path]
     if empirical_train_weekly is not None:
         weekly_metrics_kwargs["empirical_train_weekly"] = empirical_train_weekly
+    if mutant_max_diff is not None:
+        weekly_metrics_kwargs["mutant_max_diff"] = float(mutant_max_diff)
+    if batch_max_diff is not None:
+        weekly_metrics_kwargs["batch_max_diff"] = float(batch_max_diff)
     weekly_metrics = compute_weekly_metrics(
         y_actual_path[:n_path],
         eval_pred_np[:n_path],

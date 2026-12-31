@@ -1,44 +1,111 @@
 """Shared econometric, probabilistic, and anti-overfitting evaluation metrics.
 
-Pure ``numpy`` + ``scipy.stats`` primitives shared across TFT-ASRO weekly checks,
-Quality Gate v2, and the Long-Term (20D/60D/120D) Outlook backtester.
+Pure ``numpy`` + ``scipy.stats`` + ``anti-tiny-eval>=1.1.3`` hub shared across
+TFT-ASRO weekly checks, Quality Gate v2/v3, and the Long-Term (20D/60D/120D)
+Outlook backtester.
 """
 
 from __future__ import annotations
 
 import math
-from itertools import combinations
 from typing import Iterable, Literal, Optional
 
 import numpy as np
 from anti_tiny_eval import (
+    ForecastBundle,
+    ProtocolConfig,
+    ProtocolResult,
+    balanced_directional_accuracy as _ate_balanced_directional_accuracy,
+    binary_brier_and_logloss,
+    black_box_batch_hinge_test,
+    capture_profile_curve,
+    certainty_equivalent_return_bps as _ate_certainty_equivalent_return_bps,
     christoffersen_cc_test as _ate_christoffersen_cc_test,
+    clark_west_hac_test as _ate_clark_west_hac_test,
+    cross_window_perturbation_test,
     crps_from_quantiles as _ate_crps_from_quantiles,
     crps_skill as _ate_crps_skill,
+    cscv_pbo as _ate_cscv_pbo,
+    deflated_sharpe_ratio as _ate_deflated_sharpe_ratio,
+    dv_decomposition_hac_test,
     dv_decomposition_metrics as _ate_dv_decomposition_metrics,
+    evaluate_four_pillar_protocol,
     fz0_loss as _ate_fz0_loss,
+    hurdle_two_pillar_score,
+    lins_concordance_correlation as _ate_lins_concordance_correlation,
+    mincer_zarnowitz_diagnostics as _ate_mincer_zarnowitz_diagnostics,
+    multi_offset_strategy_metrics,
+    newey_west_variance as _ate_newey_west_variance,
+    non_monotonic_future_corruption_test,
+    pesaran_timmermann_test as _ate_pesaran_timmermann_test,
+    pointwise_decomposition,
+    two_half_ic_consistency,
+    winkler_interval_score as _ate_winkler_interval_score,
+    winkler_skill as _ate_winkler_skill,
 )
 from anti_tiny_eval.dv_decomposition import (
     _classify_shrinkage_regime as _ate_classify_shrinkage_regime,
 )
 from scipy import stats
 
+__all__ = [
+    "ForecastBundle",
+    "ProtocolConfig",
+    "ProtocolResult",
+    "balanced_directional_accuracy",
+    "binary_brier_and_logloss",
+    "black_box_batch_hinge_test",
+    "capture_profile_curve",
+    "certainty_equivalent_return_bps",
+    "christoffersen_cc_test",
+    "clark_west_hac_test",
+    "classify_shrinkage_regime",
+    "cross_window_perturbation_test",
+    "crps_from_quantiles",
+    "crps_skill",
+    "cscv_pbo",
+    "deflated_sharpe_ratio",
+    "dv_decomposition_hac_test",
+    "dv_decomposition_metrics",
+    "evaluate_four_pillar_protocol",
+    "fz0_loss",
+    "high_conviction_directional_accuracy",
+    "hurdle_two_pillar_score",
+    "lins_concordance_correlation",
+    "magnitude_aware_hit_metrics",
+    "mincer_zarnowitz_diagnostics",
+    "multi_offset_strategy_metrics",
+    "newey_west_variance",
+    "non_monotonic_future_corruption_test",
+    "pesaran_timmermann_test",
+    "pointwise_decomposition",
+    "scenario_active_metrics",
+    "two_half_ic_consistency",
+    "var_es_from_quantiles",
+    "vol_sized_portfolio_returns",
+    "winkler_interval_score",
+    "winkler_skill",
+]
+
+
+def _cauchy_combination_p(p_values: Iterable[float]) -> float:
+    """Liu & Xie (2020) Cauchy Combination Test for dependent p-values."""
+    clean = [
+        min(max(float(p), 1e-12), 1.0 - 1e-12)
+        for p in p_values
+        if math.isfinite(float(p))
+    ]
+    if not clean:
+        return 1.0
+    if len(clean) == 1:
+        return float(clean[0])
+    t_cct = float(np.mean([math.tan((0.5 - p) * math.pi) for p in clean]))
+    return float(min(max(0.5 - math.atan(t_cct) / math.pi, 0.0), 1.0))
+
 
 def newey_west_variance(x: np.ndarray, nlags: int = 1) -> float:
     """Bartlett-kernel HAC long-run variance estimator floored at 1e-12."""
-    arr = np.asarray(x, dtype=np.float64)
-    arr = arr[np.isfinite(arr)]
-    n = len(arr)
-    if n < 2:
-        return 1e-12
-    xc = arr - np.mean(arr)
-    lrv = float(np.dot(xc, xc) / n)
-    if n >= 3 and nlags > 0:
-        for lag in range(1, min(int(nlags), n - 1) + 1):
-            w = 1.0 - lag / (nlags + 1.0)
-            cov = float(np.dot(xc[lag:], xc[:-lag]) / n)
-            lrv += 2.0 * w * cov
-    return max(float(lrv), 1e-12)
+    return float(_ate_newey_west_variance(x, nlags=nlags))
 
 
 def crps_from_quantiles(
@@ -46,7 +113,7 @@ def crps_from_quantiles(
     q_mat: np.ndarray,
     quantiles: Iterable[float] = (0.10, 0.25, 0.50, 0.75, 0.90),
     *,
-    quadrature: Literal["equal", "trapezoidal"] = "equal",
+    quadrature: Literal["equal", "trapezoidal"] = "trapezoidal",
 ) -> float:
     """Proper CRPS approximation via ``2 * weighted mean`` pinball loss across quantile levels."""
     return float(_ate_crps_from_quantiles(y, q_mat, quantiles=quantiles, quadrature=quadrature))
@@ -58,7 +125,7 @@ def crps_skill(
     q_ref: np.ndarray,
     quantiles: Iterable[float] = (0.10, 0.25, 0.50, 0.75, 0.90),
     *,
-    quadrature: Literal["equal", "trapezoidal"] = "equal",
+    quadrature: Literal["equal", "trapezoidal"] = "trapezoidal",
 ) -> float:
     """CRPS skill score vs. reference density (``1 - CRPS / CRPS_ref``)."""
     return float(_ate_crps_skill(y, q_mat, q_ref, quantiles=quantiles, quadrature=quadrature))
@@ -71,14 +138,7 @@ def winkler_interval_score(
     alpha: float = 0.20,
 ) -> float:
     """Proper central ``(1 - alpha)`` Winkler interval score (lower is sharper/better)."""
-    y_arr = np.asarray(y, dtype=np.float64)
-    lo = np.asarray(lower, dtype=np.float64)
-    hi = np.asarray(upper, dtype=np.float64)
-    if len(y_arr) == 0 or alpha <= 0.0 or alpha >= 1.0:
-        return 0.0
-    width = np.maximum(0.0, hi - lo)
-    penalty = (2.0 / alpha) * (np.maximum(0.0, lo - y_arr) + np.maximum(0.0, y_arr - hi))
-    return float(np.mean(width + penalty))
+    return float(_ate_winkler_interval_score(y, lower, upper, alpha=alpha))
 
 
 def winkler_skill(
@@ -90,11 +150,7 @@ def winkler_skill(
     alpha: float = 0.20,
 ) -> float:
     """Winkler interval skill vs. reference envelope (``1 - Winkler / Winkler_ref``)."""
-    w_mod = winkler_interval_score(y, lower, upper, alpha=alpha)
-    w_ref = winkler_interval_score(y, ref_lower, ref_upper, alpha=alpha)
-    if w_ref <= 1e-12:
-        return 0.0
-    return float(1.0 - (w_mod / w_ref))
+    return float(_ate_winkler_skill(y, lower, upper, ref_lower, ref_upper, alpha=alpha))
 
 
 def christoffersen_cc_test(
@@ -102,13 +158,12 @@ def christoffersen_cc_test(
     alpha: float = 0.20,
     *,
     step: int = 1,
-    combination: Literal["cct", "bonferroni", "mean_lr"] = "mean_lr",
+    combination: Literal["cct", "bonferroni", "mean_lr"] = "cct",
 ) -> tuple[float, float]:
     """Christoffersen (1998) joint unconditional coverage & independence LR_cc test.
 
-    Delegates to ``anti_tiny_eval.christoffersen_cc_test``. Keeps ``combination="mean_lr"``
-    as the default for backward compatibility with existing CopperMind quality gates;
-    pass ``combination="cct"`` for the Cauchy Combination Test under arbitrary overlap.
+    Delegates to ``anti_tiny_eval.christoffersen_cc_test`` with ``combination="cct"``
+    (Cauchy Combination Test) as default under overlapping multi-step horizons.
     """
     return _ate_christoffersen_cc_test(hits, alpha=alpha, step=step, combination=combination)
 
@@ -120,72 +175,47 @@ def clark_west_hac_test(
     nlags: int = 1,
 ) -> tuple[float, float]:
     """Clark-West (2007) HAC-adjusted MSPE test vs. nested benchmark."""
-    y_arr = np.asarray(y, dtype=np.float64)
-    ym = np.asarray(yhat_model, dtype=np.float64)
-    y0 = np.asarray(yhat_bench, dtype=np.float64)
-    n = len(y_arr)
-    if n < 8:
-        return 0.0, 1.0
-    e0 = y_arr - y0
-    em = y_arr - ym
-    f_t = (e0 ** 2) - (em ** 2 - (ym - y0) ** 2)
-    lrv = newey_west_variance(f_t, nlags=max(1, int(nlags)))
-    stat = float(np.mean(f_t) / math.sqrt(lrv / n))
-    p_val = float(1.0 - stats.norm.cdf(stat))
-    return stat, p_val
+    return _ate_clark_west_hac_test(y, yhat_model, yhat_bench, nlags=nlags)
 
 
-def pesaran_timmermann_test(y: np.ndarray, yhat: np.ndarray) -> tuple[float, float]:
-    """Pesaran-Timmermann (1992) non-parametric directional timing test."""
-    y_arr = np.asarray(y, dtype=np.float64)
-    yh_arr = np.asarray(yhat, dtype=np.float64)
-    n = len(y_arr)
-    if n < 10:
+def pesaran_timmermann_test(
+    y: np.ndarray,
+    yhat: np.ndarray,
+    *,
+    step: int = 1,
+) -> tuple[float, float]:
+    """Pesaran-Timmermann (1992) directional timing test with multi-offset CCT for ``step > 1``."""
+    h = max(1, int(step))
+    if h <= 1:
+        return _ate_pesaran_timmermann_test(y, yhat)
+    y_arr = np.asarray(y, dtype=np.float64).reshape(-1)
+    yh_arr = np.asarray(yhat, dtype=np.float64).reshape(-1)
+    stats_list: list[float] = []
+    p_list: list[float] = []
+    for offset in range(h):
+        ys = y_arr[offset::h]
+        ps = yh_arr[offset::h]
+        finite = np.isfinite(ys) & np.isfinite(ps)
+        if int(np.sum(finite)) < 10:
+            continue
+        st, pv = _ate_pesaran_timmermann_test(ys[finite], ps[finite])
+        if math.isfinite(st) and math.isfinite(pv):
+            stats_list.append(float(st))
+            p_list.append(float(pv))
+    if not p_list:
         return 0.0, 1.0
-    s_y = (y_arr > 0.0).astype(np.float64)
-    s_f = (yh_arr > 0.0).astype(np.float64)
-    p_y = float(np.mean(s_y))
-    p_f = float(np.mean(s_f))
-    p_hat = float(np.mean(s_y == s_f))
-    p_star = p_y * p_f + (1.0 - p_y) * (1.0 - p_f)
-    if p_star <= 1e-6 or p_star >= 1.0 - 1e-6:
-        return 0.0, 1.0
-    v_p = (p_star * (1.0 - p_star)) / n
-    v_star = (
-        (((2.0 * p_y - 1.0) ** 2) * p_f * (1.0 - p_f)) / n
-        + (((2.0 * p_f - 1.0) ** 2) * p_y * (1.0 - p_y)) / n
-        + (4.0 * p_y * p_f * (1.0 - p_y) * (1.0 - p_f)) / (n ** 2)
-    )
-    denom = v_p - v_star
-    if denom <= 1e-12:
-        return 0.0, 1.0
-    stat = float((p_hat - p_star) / math.sqrt(denom))
-    p_val = float(1.0 - stats.norm.cdf(stat))
-    return stat, p_val
+    return float(np.mean(stats_list)), _cauchy_combination_p(p_list)
 
 
 def mincer_zarnowitz_diagnostics(y: np.ndarray, yhat: np.ndarray) -> tuple[float, float, float]:
     """OLS ``y = alpha + beta * yhat + eps`` returning ``(alpha, beta, r2)``."""
-    y_arr = np.asarray(y, dtype=np.float64)
-    yh_arr = np.asarray(yhat, dtype=np.float64)
-    if len(y_arr) < 3 or float(np.std(yh_arr)) <= 1e-9:
-        mean_y = float(np.mean(y_arr)) if len(y_arr) else 0.0
-        return mean_y, 0.0, 0.0
-    slope, intercept, r_val, _, _ = stats.linregress(yh_arr, y_arr)
-    return float(intercept), float(slope), float(r_val ** 2)
+    res = _ate_mincer_zarnowitz_diagnostics(y, yhat)
+    return float(res["alpha"]), float(res["beta"]), float(res["r2"])
 
 
 def balanced_directional_accuracy(y: np.ndarray, yhat: np.ndarray) -> float:
     """Average of positive-regime recall and non-positive-regime recall."""
-    y_arr = np.asarray(y, dtype=np.float64)
-    yh_arr = np.asarray(yhat, dtype=np.float64)
-    if len(y_arr) == 0:
-        return 0.5
-    up_mask = y_arr > 0.0
-    dn_mask = y_arr <= 0.0
-    up_acc = float(np.mean(yh_arr[up_mask] > 0.0)) if np.any(up_mask) else 0.5
-    dn_acc = float(np.mean(yh_arr[dn_mask] <= 0.0)) if np.any(dn_mask) else 0.5
-    return float(0.5 * (up_acc + dn_acc))
+    return float(_ate_balanced_directional_accuracy(y, yhat))
 
 
 def vol_sized_portfolio_returns(
@@ -211,22 +241,38 @@ def certainty_equivalent_return_bps(
     annualisation: float,
     nlags: int = 1,
     gamma: float = 3.0,
+    *,
+    step: int = 1,
 ) -> float:
     """Annualized Certainty Equivalent Return in bps (``E[r] - 0.5 * gamma * Var``).
 
-    ``port_returns`` contains horizon-matched returns whose single-period variance
-    scales linearly with ``annualisation`` without inflating mechanical overlap
-    autocorrelation. ``nlags`` is retained for signature compatibility.
+    When ``step > 1``, evaluates across all non-overlapping schedules
+    ``port_returns[offset::step]`` (having >= 2 finite observations) and returns
+    their mean to match ``multi_offset_strategy_metrics`` without overlap bias.
     """
     _ = nlags
-    pr = np.asarray(port_returns, dtype=np.float64)
-    pr = pr[np.isfinite(pr)]
-    if len(pr) < 2:
-        return 0.0
-    period_var = max(float(np.var(pr, ddof=1)), 0.0)
-    ann_mean = float(np.mean(pr) * float(annualisation))
-    ann_var = float(period_var * float(annualisation))
-    return float((ann_mean - 0.5 * float(gamma) * ann_var) * 10000.0)
+    pr = np.asarray(port_returns, dtype=np.float64).reshape(-1)
+    h = max(1, int(step))
+    if h > 1:
+        offset_cers: list[float] = []
+        for offset in range(h):
+            sub = pr[offset::h]
+            sub = sub[np.isfinite(sub)]
+            if len(sub) >= 2:
+                offset_cers.append(
+                    float(
+                        _ate_certainty_equivalent_return_bps(
+                            sub, annualisation=float(annualisation), gamma=float(gamma)
+                        )
+                    )
+                )
+        if offset_cers:
+            return float(np.mean(offset_cers))
+    return float(
+        _ate_certainty_equivalent_return_bps(
+            pr, annualisation=float(annualisation), gamma=float(gamma)
+        )
+    )
 
 
 def deflated_sharpe_ratio(
@@ -237,68 +283,25 @@ def deflated_sharpe_ratio(
     effective_n: int,
 ) -> float:
     """Bailey & López de Prado (2014) Deflated Sharpe Ratio accounting for skew/kurtosis/trials."""
-    r = np.asarray(returns, dtype=np.float64)
-    r = r[np.isfinite(r)]
-    n_eff = max(int(effective_n), 4)
-    if n_trials <= 1 or len(r) < 4 or float(np.std(r)) < 1e-12:
-        return 0.5
-    skew = float(stats.skew(r))
-    kurt = float(stats.kurtosis(r, fisher=False))
-    sr_per = float(sr_obs) / math.sqrt(max(float(annualisation), 1.0))
-    euler_gamma = 0.5772156649
-    sr_zero = math.sqrt(1.0 / max(n_eff, 2)) * (
-        (1.0 - euler_gamma) * stats.norm.ppf(1.0 - 1.0 / n_trials)
-        + euler_gamma * stats.norm.ppf(1.0 - 1.0 / (n_trials * math.e))
+    return float(
+        _ate_deflated_sharpe_ratio(
+            sr_obs=sr_obs,
+            returns=returns,
+            n_trials=n_trials,
+            annualisation=annualisation,
+            effective_n=effective_n,
+        )
     )
-    denom_sq = max(1.0 - skew * sr_per + ((kurt - 1.0) / 4.0) * (sr_per ** 2), 1e-6)
-    z = (sr_per - sr_zero) * math.sqrt(n_eff - 1.0) / math.sqrt(denom_sq)
-    return float(stats.norm.cdf(z))
 
 
 def cscv_pbo(returns_matrix: np.ndarray, n_blocks: int = 8) -> float:
     """Combinatorially Symmetric Cross-Validation Probability of Backtest Overfitting."""
-    mat_in = np.asarray(returns_matrix, dtype=np.float64)
-    if mat_in.ndim != 2:
-        return float("nan")
-    t_len, n_models = mat_in.shape
-    if n_blocks < 4 or (n_blocks % 2) != 0 or t_len < n_blocks * 4 or n_models < 3:
-        return float("nan")
-    trim = (t_len // n_blocks) * n_blocks
-    mat = mat_in[:trim]
-    blocks = np.array_split(mat, n_blocks, axis=0)
-    half = n_blocks // 2
-    under_median = 0
-    total = 0
-    for is_idx in combinations(range(n_blocks), half):
-        oos_idx = [i for i in range(n_blocks) if i not in is_idx]
-        is_r = np.concatenate([blocks[i] for i in is_idx], axis=0)
-        oos_r = np.concatenate([blocks[i] for i in oos_idx], axis=0)
-        is_sr = np.mean(is_r, axis=0) / np.maximum(np.std(is_r, axis=0), 1e-8)
-        oos_sr = np.mean(oos_r, axis=0) / np.maximum(np.std(oos_r, axis=0), 1e-8)
-        best_m = int(np.argmax(is_sr))
-        rank = float(np.mean(oos_sr <= oos_sr[best_m]))
-        if rank < 0.5:
-            under_median += 1
-        total += 1
-    return float(under_median / max(total, 1))
+    return float(_ate_cscv_pbo(returns_matrix, n_blocks=n_blocks))
 
 
 def lins_concordance_correlation(y: np.ndarray, pred: np.ndarray) -> float:
     """Lin's Concordance Correlation Coefficient penalizing variance shrinkage & bias."""
-    y_arr = np.asarray(y, dtype=np.float64)
-    p_arr = np.asarray(pred, dtype=np.float64)
-    mask = np.isfinite(y_arr) & np.isfinite(p_arr)
-    if int(np.sum(mask)) < 3:
-        return 0.0
-    yf = y_arr[mask]
-    pf = p_arr[mask]
-    my = float(np.mean(yf))
-    mp = float(np.mean(pf))
-    vy = float(np.var(yf))
-    vp = float(np.var(pf))
-    cov = float(np.mean((yf - my) * (pf - mp)))
-    denom = vy + vp + (my - mp) ** 2
-    return float((2.0 * cov) / denom) if denom > 1e-12 else 0.0
+    return float(_ate_lins_concordance_correlation(y, pred))
 
 
 def high_conviction_directional_accuracy(
@@ -526,12 +529,21 @@ def classify_shrinkage_regime(
     return _ate_classify_shrinkage_regime(corr, dispersion_ratio, mz_beta, dv_overshoot_share)
 
 
+def _student_t_lower_tail_es_z(q: float, df: float = 5.5) -> float:
+    """Exact standardized Student-t expected shortfall E[T | T <= t_q] (negative)."""
+    q_c = float(np.clip(q, 1e-6, 0.5))
+    z_q = float(stats.t.ppf(q_c, df=df))
+    return float(-(stats.t.pdf(z_q, df=df) / q_c) * ((df + z_q * z_q) / (df - 1.0)))
+
+
 def var_es_from_quantiles(
     q_mat: np.ndarray,
     quantiles: Iterable[float],
     alpha: float = 0.05,
+    *,
+    student_t_df: float = 5.5,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Derive left-tail ``(VaR_alpha, ES_alpha)`` from an ordered quantile matrix."""
+    """Derive left-tail ``(VaR_alpha, ES_alpha)`` with Student-t ``[0, q_min]`` tail extension."""
     qm = np.asarray(q_mat, dtype=np.float64)
     qs = [float(q) for q in quantiles]
     if qm.ndim != 2 or qm.shape[1] != len(qs) or len(qs) < 2:
@@ -541,13 +553,25 @@ def var_es_from_quantiles(
     qs_sorted = [qs[i] for i in order]
     q_ord = np.sort(qm[:, order], axis=1)
     a = float(np.clip(alpha, 1e-4, 0.5))
+    df_t = max(float(student_t_df), 2.5)
 
-    if a < qs_sorted[0]:
+    q0 = qs_sorted[0]
+    if a < q0 - 1e-12:
         q10_idx = min(range(len(qs_sorted)), key=lambda i: abs(qs_sorted[i] - 0.10))
         q50_idx = min(range(len(qs_sorted)), key=lambda i: abs(qs_sorted[i] - 0.50))
+        q_ref = qs_sorted[q10_idx]
+        z_ref = float(stats.t.ppf(max(min(q_ref, 0.49), 1e-4), df=df_t))
+        z_a = float(stats.t.ppf(a, df=df_t))
+        es_std_a = _student_t_lower_tail_es_z(a, df=df_t)
         low_hw = np.maximum(q_ord[:, q50_idx] - q_ord[:, q10_idx], 1e-5)
-        var_a = q_ord[:, q50_idx] - 1.2835 * low_hw
-        es_a = np.minimum(q_ord[:, q50_idx] - 1.6095 * low_hw, var_a)
+        if q10_idx == q50_idx and len(qs_sorted) >= 2:
+            z0 = float(stats.t.ppf(max(min(qs_sorted[0], 0.99), 1e-4), df=df_t))
+            z1 = float(stats.t.ppf(max(min(qs_sorted[1], 0.999), qs_sorted[0] + 1e-4), df=df_t))
+            tail_scale = np.maximum((q_ord[:, 1] - q_ord[:, 0]) / max(z1 - z0, 1e-6), 1e-5)
+        else:
+            tail_scale = low_hw / max(abs(z_ref), 1e-6)
+        var_a = q_ord[:, q50_idx] + z_a * tail_scale
+        es_a = np.minimum(q_ord[:, q50_idx] + es_std_a * tail_scale, var_a)
         return var_a, es_a
 
     idx_hi = int(np.searchsorted(qs_sorted, a))
@@ -560,16 +584,24 @@ def var_es_from_quantiles(
         w = (a - q_lo) / max(q_hi - q_lo, 1e-12)
         var_a = (1.0 - w) * q_ord[:, idx_hi - 1] + w * q_ord[:, idx_hi]
 
+    # Exact Student-t tail extension on [0, q0] matched to lowest observed quantile slope
+    q1 = qs_sorted[1]
+    z0 = float(stats.t.ppf(max(q0, 1e-4), df=df_t))
+    z1 = float(stats.t.ppf(max(min(q1, 0.99), q0 + 1e-4), df=df_t))
+    es_std_q0 = _student_t_lower_tail_es_z(q0, df=df_t)
+    slope_scale = np.maximum((q_ord[:, 1] - q_ord[:, 0]) / max(z1 - z0, 1e-6), 0.0)
+    es_tail_q0 = np.minimum(q_ord[:, 0] + slope_scale * (es_std_q0 - z0), q_ord[:, 0])
+
     below_idx = [i for i, q in enumerate(qs_sorted) if q < a - 1e-12]
     if not below_idx:
-        es_a = var_a.copy()
+        es_a = es_tail_q0 if q0 > 0.0 else var_a.copy()
     else:
         g_q = np.array([qs_sorted[i] for i in below_idx] + [a], dtype=np.float64)
         g_v = np.column_stack([q_ord[:, i] for i in below_idx] + [var_a])
-        span = max(float(g_q[-1] - g_q[0]), 1e-9)
         dq = np.diff(g_q)
-        es_a = np.sum(0.5 * (g_v[:, :-1] + g_v[:, 1:]) * dq[None, :], axis=1) / span
-        es_a = np.minimum(es_a, var_a)
+        trap_mass = np.sum(0.5 * (g_v[:, :-1] + g_v[:, 1:]) * dq[None, :], axis=1)
+        es_a = (q0 * es_tail_q0 + trap_mass) / max(a, 1e-9)
+    es_a = np.minimum(es_a, var_a)
     return var_a, es_a
 
 

@@ -234,6 +234,25 @@ class LongTermValidationSummary(BaseModel):
     auc_cap: Optional[float] = None
     fz0_loss_05: Optional[float] = None
     shrinkage_regime: Optional[str] = None
+    multi_offset_net_sharpe_4bp: Optional[float] = None
+    multi_offset_min_sharpe_4bp: Optional[float] = None
+    multi_offset_net_sharpe_8bp: Optional[float] = None
+    multi_offset_min_sharpe_8bp: Optional[float] = None
+    multi_offset_cer_bps_4bp: Optional[float] = None
+    two_half_h1_ic: Optional[float] = None
+    two_half_h2_ic: Optional[float] = None
+    two_half_ic_consistent: Optional[bool] = None
+    hurdle_brier: Optional[float] = None
+    hurdle_excursion_mse_z: Optional[float] = None
+    hurdle_total: Optional[float] = None
+    batch_hinge_flagged: Optional[bool] = None
+    batch_hinge_p_value: Optional[float] = None
+    four_pillar_passed: Optional[bool] = None
+    four_pillar_p1_audited: Optional[bool] = None
+    statistical_pillars_passed: Optional[bool] = None
+    four_pillar_pillars: dict[str, bool] = Field(default_factory=dict)
+    four_pillar_reasons: dict[str, list[str]] = Field(default_factory=dict)
+    actionable_four_pillar_passed: Optional[bool] = None
     quality_gate_passed: Optional[bool] = None
     quality_gate_score: Optional[float] = None
     quality_gate_reasons: list[str] = Field(default_factory=list)

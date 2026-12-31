@@ -134,6 +134,8 @@ it('renders complete reliability telemetry including Sharpe, PI80, and gate stat
         metrics={{
           weekly_directional_accuracy: 0.562,
           weekly_sample_count: 120,
+          weekly_sharpe_ratio_hac: 0.42,
+          weekly_pi80_coverage: 0.80,
           sharpe_ratio: 0.84,
           variance_ratio: 0.92,
         }}

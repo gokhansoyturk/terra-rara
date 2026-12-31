@@ -5,7 +5,9 @@ import { MemoryRouter } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { LongTermOutlookResponse, TFTMetrics } from '../../types';
 import { LongTermOutlookPanel } from './LongTermOutlookPanel';
-import { computeQualityGateThresholds, ModelReliability } from './ModelReliability';
+import { computeQualityGateThresholds, evaluateClientQualityGate, ModelReliability } from './ModelReliability';
+import { Tactical5DTicket } from '../dashboard/Tactical5DTicket';
+import { LongTermValidationSection } from '../validation/LongTermValidationSection';
 
 afterEach(cleanup);
 
@@ -693,5 +695,150 @@ describe('ModelReliability quality_gate.py alignment', () => {
 
     expect(screen.getByText('Gate Breach')).toBeVisible();
     expect(screen.getByText(/WeeklyMAEvsNaiveZero=1\.2100 > 1\.12/)).toBeVisible();
+  });
+
+  it('flags Tier-2 CRPS/CC breaches in client fallback, clamps PI80 to [0.65, 0.93], and marks missing 5D telemetry partial', () => {
+    const tSmall = computeQualityGateThresholds(40);
+    expect(tSmall.pi80Low).toBe(0.65);
+    expect(tSmall.pi80High).toBe(0.93);
+
+    const partialEval = evaluateClientQualityGate({
+      weekly_directional_accuracy: 0.56,
+      weekly_sample_count: 120,
+      sharpe_ratio: 0.84, // T+1 alone does NOT complete 5D telemetry
+    });
+    expect(partialEval.passed).toBe(true);
+    expect(partialEval.partial).toBe(true);
+
+    const tier2Fail = evaluateClientQualityGate({
+      weekly_directional_accuracy: 0.55,
+      weekly_sample_count: 120,
+      weekly_sharpe_ratio_hac: 0.25,
+      weekly_pi80_coverage: 0.62,
+      weekly_crps_skill: -0.15,
+      weekly_cc_p: 0.0005,
+    });
+    expect(tier2Fail.passed).toBe(false);
+    expect(tier2Fail.reasons.some((r) => r.includes('WeeklyCRPSSkill'))).toBe(true);
+    expect(tier2Fail.reasons.some((r) => r.includes('WeeklyChristoffersenCC_p'))).toBe(true);
+  });
+});
+
+describe('Wave B Tactical5DTicket and LongTermValidationSection alignment', () => {
+  it('labels non-HAC fallback honestly as 5D Sharpe instead of 5D HAC Sharpe', () => {
+    const baseProps = {
+      tftAnalysis: null,
+      tftDegraded: false,
+      tftDegradedMessage: '',
+      tftSignalDir: 'NEUTRAL' as const,
+      tftSignalLabel: 'Neutral',
+      tftBiasHeadline: 'Neutral',
+      tftReturn: 0.002,
+      tftWeeklyQ10: -0.04,
+      tftWeeklyQ90: 0.045,
+      tftQ10Price: 4.8,
+      tftQ90Price: 5.2,
+      tftReferencePrice: 5.0,
+      tftBaselineIsStale: false,
+      tftStalenessDays: 0,
+      tftAnomaly: false,
+      coneSkewRatio: null,
+      coneSkewBadge: null,
+      tftRiskPips: 1,
+      qMedianMarkerPct: 50,
+      qZeroMarkerPct: 48,
+      volStress: null,
+      volStressLabel: 'Normal',
+      tactical5d: null,
+      catalystRadar: null,
+      tftQualityGate: null,
+      reliabilityUnavailable: false,
+    };
+
+    const { rerender } = render(
+      <MemoryRouter>
+        <Tactical5DTicket
+          {...baseProps}
+          mergedTftMetrics={{
+            weekly_directional_accuracy: 0.55,
+            weekly_sample_count: 120,
+            weekly_sharpe_ratio: 0.31,
+            weekly_pi80_coverage: 0.80,
+          }}
+        />
+      </MemoryRouter>,
+    );
+    expect(screen.getByText('5D Sharpe')).toBeVisible();
+    expect(screen.queryByText('5D HAC Sharpe')).not.toBeInTheDocument();
+
+    rerender(
+      <MemoryRouter>
+        <Tactical5DTicket
+          {...baseProps}
+          mergedTftMetrics={{
+            weekly_directional_accuracy: 0.55,
+            weekly_sample_count: 120,
+            weekly_sharpe_ratio: 0.31,
+            weekly_sharpe_ratio_hac: 0.28,
+            weekly_pi80_coverage: 0.80,
+          }}
+        />
+      </MemoryRouter>,
+    );
+    expect(screen.getByText('5D HAC Sharpe')).toBeVisible();
+  });
+
+  it('uses canonical [0.65, 0.93] PI80 band and renders DV Capture + Net Sharpe (4bp)', () => {
+    const valData: LongTermOutlookResponse = {
+      ...OUTLOOK_FIXTURE,
+      validation: {
+        '60D': {
+          horizon_key: '60D',
+          horizon_weeks: 12,
+          purge_gap_weeks: 12,
+          annualisation: 4,
+          n_folds: 5,
+          n_purged_oos_samples: 180,
+          n_non_overlapping_samples: 15,
+          directional_accuracy: 0.58,
+          non_overlapping_da: 0.60,
+          mae_vs_naive_zero: 0.97,
+          mae_vs_theta: 0.95,
+          theta_directional_accuracy: 0.51,
+          sharpe_ratio: 0.42,
+          non_overlapping_sharpe: 0.51,
+          pi80_coverage: 0.94, // outside canonical [0.65, 0.93] -> bad tone
+          pi50_coverage: 0.52,
+          pinball_loss_mean: 0.02,
+          pinball_skill_vs_empirical: 0.03,
+          brier_score: 0.60,
+          regime_accuracy: 0.55,
+          quantile_crossing_rate: 0.0,
+          dv_capture_share: 0.34,
+          auc_cap: 0.215,
+          shrinkage_regime: 'RATIONAL_BAYES',
+          multi_offset_net_sharpe_4bp: 0.44,
+          multi_offset_min_sharpe_4bp: 0.11,
+          fz0_loss_05: -2.14,
+          two_half_ic_consistent: true,
+          real_hit_40: 0.10,
+          tiny_false_hit_rate: 0.60,
+          folds: [],
+        },
+      },
+    };
+    const { container } = render(
+      <MemoryRouter>
+        <LongTermValidationSection data={valData} />
+      </MemoryRouter>,
+    );
+    expect(screen.getByText('DV Capture / AUC_cap')).toBeVisible();
+    expect(screen.queryByText('RealHit40 / TinyFalse')).not.toBeInTheDocument();
+    expect(screen.getByText('Net Sharpe (4bp)')).toBeVisible();
+    expect(screen.getByText('0.44')).toBeVisible();
+    expect(screen.getByText('Min Offset SR')).toBeVisible();
+    expect(screen.getByText('2-Half IC')).toBeVisible();
+    const pi80Stat = screen.getByText('94.0%').closest('[data-tone]');
+    expect(pi80Stat ?? container.querySelector('.cm-metric-card--bad, .cm-tone-bad')).toBeTruthy();
   });
 });

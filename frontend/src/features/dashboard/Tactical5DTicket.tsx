@@ -94,8 +94,13 @@ export const Tactical5DTicket = memo(function Tactical5DTicket({
   const { thresholds } = evaluation;
 
   const weeklyDa = m.weekly_directional_accuracy;
+  const hasNetSharpe4bp = finite(m.weekly_multi_offset_net_sharpe_4bp);
   const hasHacSharpe = finite(m.weekly_sharpe_ratio_hac);
-  const weeklySharpe = hasHacSharpe ? m.weekly_sharpe_ratio_hac : m.weekly_sharpe_ratio;
+  const weeklySharpe = hasNetSharpe4bp
+    ? m.weekly_multi_offset_net_sharpe_4bp
+    : hasHacSharpe
+      ? m.weekly_sharpe_ratio_hac
+      : m.weekly_sharpe_ratio;
   const pi80 = m.weekly_pi80_coverage;
   const weeklyMaeRatio = m.weekly_mae_vs_naive_zero;
   const dailySharpe = m.sharpe_ratio;
@@ -536,7 +541,13 @@ export const Tactical5DTicket = memo(function Tactical5DTicket({
               <strong>{finite(weeklyDa) ? fmt.pct(weeklyDa, 1) : '—'}</strong>
             </span>
             <span>
-              <small>{readyLocale === 'tr' ? '5G HAC Sharpe' : '5D HAC Sharpe'}</small>
+              <small>
+                {hasNetSharpe4bp
+                  ? (readyLocale === 'tr' ? '5G Net SR (4bp)' : '5D Net SR (4bp)')
+                  : hasHacSharpe
+                    ? (readyLocale === 'tr' ? '5G HAC Sharpe' : '5D HAC Sharpe')
+                    : (readyLocale === 'tr' ? '5G Sharpe' : '5D Sharpe')}
+              </small>
               <strong>{finite(weeklySharpe) ? fmt.num(weeklySharpe, 2) : '—'}</strong>
             </span>
             <span>
