@@ -4,18 +4,21 @@ Bu dosya, anlık üretim önceliği olmayan ancak ileride **kontrollü ve sızı
 
 ## Bağlayıcı Değerlendirme ve Eleme Standardı
 
-Hiçbir Ar-Ge adayı tek başına ham `MAE`, `Pinball` veya tek-offset `Sharpe` ile elenmez ya da üretime alınmaz. Tüm deneyler aşağıdaki dokümante edilmiş standartlara göre değerlendirilir:
+Hiçbir Ar-Ge adayı tek başına ham `MAE`, `Pinball`, ölçekten bağımsız `Dir HIT/MISS` veya tek-offset `Sharpe` ile elenmez ya da üretime alınmaz. Tüm deneyler **`anti-tiny-eval>=1.0.2`** Four-Pillar Protocol (`evaluate_four_pillar_protocol`) ve aşağıdaki ilkelerle değerlendirilir:
 
 - **Referans dokümanlar:**
-  - [5d-forecasting-risk-cone-postmortem-and-status-20261127.md](./reports/5d-forecasting-risk-cone-postmortem-and-status-20261127.md) (Benchmark V4/V5 — 4 Kurumsal Sütun & anti-benchmarkmaxxing)
-  - [tactical-5d-two-pillar-v7-audit-20261202.md](./reports/tactical-5d-two-pillar-v7-audit-20261202.md) (17.5 yıl / 8-fold / 5-offset Tactical 5D v7 denetim standardı)
-  - [5d-volregime-tactical-v8-and-ci-repair-audit-20261219.md](./reports/5d-volregime-tactical-v8-and-ci-repair-audit-20261219.md) (Soft-Gated Vol-Regime Ridge, Tactical 5D v8 ve kronik CI ensemble onarımı)
-- **Zorunlu kriterler:**
-  1. **Sıfır Sızıntı:** Mutant gelecek-bozma testi (`max_diff == 0.00e+00`) ve batch-bağımsızlık testi (`batch_size=1 == batch_size=N`, örn. Chronos-3'te `cross_learning=False`).
-  2. **Karar & Genlik Faydası (Anti-`TinyBenchmaxxing`):** `RealHit40` (`|y| >= 1.5%`), `TinyFalseHit` (`|y| >= 3.5%`), `Target Hit vs Invalidation Hit` oranı, koşulsuz 3-sınıf `LogLoss` ve `Brier` (Climatology altı).
-  3. **Çoklu-Offset Ekonomik Fayda:** 5 farklı hafta-günü başlangıcında (5-weekday-offset) çakışmasız haftalık `4bp/8bp Net Sharpe`, `Profit Factor (PF)`, `MDD`, `DSR` ve `CSCV PBO`.
-  4. **Risk Konisi & Kuyruk Bütünlüğü:** `FRTB GREEN`, `Acerbi-Székely Z2`, `Bayer-Dimitriadis ESR`, `FZ0`, `Christoffersen CCp`, `90% MCS`.
-  5. **Rejim & Dönem Stabilitesi:** İki dönem yarısı (`2010–2018` vs `2018–2026`) Spearman IC işaret tutarlılığı ve fold bazında minimum aktif kapsama.
+  - `anti-tiny-eval>=1.0.2` (yayımlanmış Python paketi & `@GEMINI.md` Bölüm 2)
+  - [5d-forecasting-risk-cone-postmortem-and-status-20261127.md](./reports/5d-forecasting-risk-cone-postmortem-and-status-20261127.md) (tarihsel Benchmark V4/V5 notu)
+  - [tactical-5d-two-pillar-v7-audit-20261202.md](./reports/tactical-5d-two-pillar-v7-audit-20261202.md) (tarihsel Tactical 5D v7 denetimi)
+  - [5d-volregime-tactical-v8-and-ci-repair-audit-20261219.md](./reports/5d-volregime-tactical-v8-and-ci-repair-audit-20261219.md) (Vol-Regime Ridge ve Tactical 5D v8 raporu)
+- **Zorunlu kriterler (`anti-tiny-eval` Four-Pillar):**
+  1. **Sütun 1 — Sıfır Sızıntı & İzolasyon:** Genişleyen-orijin (expanding-origin) nedensel replay, **`non_monotonic_future_corruption_test`** (`max_diff == 0.00e+00`) ve batch/panel modellerde **`cross_window_perturbation_test`** / `batch_independence_test` (örn. `cross_learning=False`).
+  2. **Sütun 2 — Koşulsuz Proper Skorlama & Risk Konisi (Principle 1):** Tam örneklemde `CRPS` / `CRPS Skill`, `FZ0`, 3-sınıf `LogLoss` / `Brier`, `Clark-West`, `Mincer-Zarnowitz beta`, `Christoffersen CCp`, `BalancedDA` / `SignCollapse` korumaları ve kuyruk bütünlüğü (`FRTB`, `Z2`, `ESR`, `90% MCS`). Koşulsuz Bayes medyanları doğal düşük-SNR büzüşmesi nedeniyle yapay genlik eşikleriyle (`RealHit40`) cezalandırılmaz; aksiyon alınabilir senaryo/karar katmanları ayrıca ölçülür.
+  3. **Sütun 3 — Sıfır Parametreli Yakalama Ayrıştırması:** `DV = DV_cap + DV_tiny + DV_over` (`DV_cap/DV`, `DV_tiny/DV`, `DV_over/DV`), `AUC_cap` ve slice tablolarında noktasal `X_t = I(pred*actual > 0) * min(|pred|, |actual|) / max(|pred|, |actual|) in [0, 1]` (`|pred|/|actual|` + `cap`/`tiny`/`over` sınıfı).
+  4. **Sütun 4 — Ölçek-Duyarlı Çoklu-Rejim Ekonomik Fayda & Aşırı Uyum Kontrolü:** Çoklu-offset `4bp/8bp` **`vol_clipped` ölçek-duyarlı** net Sharpe, `PF`, `MDD`, `CumRet` (ham `sign` PnL yalnızca ikincil tanıdır), `DSR`, `CSCV PBO` ve `two_half_ic_consistency` — mutlaka **boğa, ayı ve yatay/çalkantılı rejimler** boyunca test edilir.
+
+> [!NOTE]
+> Aşağıdaki kayıtta "Elendi" olarak işaretlenen fikirler, **dönemin metodolojisi ve varsayımları altındaki tarihsel bulgulardır — kalıcı yasak değildir.** Kök başarısızlık nedenini çözen yeni bir hipotez, mimari veya temsil geliştirildiğinde aynı alanlar yeniden test edilebilir.
 
 ---
 

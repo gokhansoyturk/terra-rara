@@ -468,6 +468,127 @@ def test_metric_helpers_sanity():
     assert b == pytest.approx(0.0)
 
 
+def test_long_term_route_attaches_previous_stance_transition(monkeypatch):
+    engine = create_engine(
+        "sqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    LongTermOutlookSnapshot.__table__.create(bind=engine)
+    Session = sessionmaker(bind=engine)
+    monkeypatch.setattr(long_term_routes, "SessionLocal", Session)
+
+    test_app = FastAPI()
+    test_app.include_router(long_term_routes.long_term_router)
+    client = TestClient(test_app)
+
+    def _horizon_dict(ref_px: float, q50: float, stance: str, active: bool) -> dict:
+        ret = (q50 - ref_px) / ref_px
+        return {
+            "horizon_key": "60D",
+            "horizon_label": "1 Quarter (60D)",
+            "horizon_days": 60,
+            "horizon_weeks": 12,
+            "target_date": "2027-02-12",
+            "reference_price": ref_px,
+            "target_price_q50": q50,
+            "expected_return": ret,
+            "expected_return_pct": ret * 100.0,
+            "expected_log_return": float(np.log(q50 / ref_px)),
+            "price_q10": ref_px * 0.88,
+            "price_q25": ref_px * 0.94,
+            "price_q75": ref_px * 1.06,
+            "price_q90": ref_px * 1.12,
+            "return_q10": -0.12,
+            "return_q25": -0.06,
+            "return_q75": 0.06,
+            "return_q90": 0.12,
+            "stance": stance,
+            "institutional_rating": "OVERWEIGHT" if stance == "BULLISH" else "NEUTRAL",
+            "display_mode": "target_price",
+            "valuation_regime": "UNDERVALUED" if stance == "BULLISH" else "FAIR_VALUE",
+            "prob_bullish": 0.55 if stance == "BULLISH" else 0.36,
+            "prob_neutral": 0.27 if stance == "BULLISH" else 0.32,
+            "prob_bearish": 0.18 if stance == "BULLISH" else 0.32,
+            "conviction": 0.58 if stance == "BULLISH" else 0.16,
+            "conviction_label": "HIGH" if stance == "BULLISH" else "LOW",
+            "regime_threshold_pct": 4.5,
+            "signal_active": active,
+            "components": {
+                "macro_ridge_return": ret,
+                "theta_damped_return": ret * 0.5,
+                "macro_ridge_weight": 0.6,
+                "theta_weight": 0.4,
+                "realized_vol_annualized": 0.21,
+                "horizon_vol": 0.09,
+                "cqr_q10_width": 0.11,
+                "cqr_q90_width": 0.11,
+            },
+            "key_drivers": [],
+        }
+
+    def _payload(as_of: str, ref_px: float, q50: float, stance: str, active: bool) -> dict:
+        return {
+            "status": "ok",
+            "symbol": "HG=F",
+            "as_of_date": as_of,
+            "model_version": "lt_committee_v5",
+            "source": "snapshot",
+            "current_price": ref_px,
+            "available_horizons": ["60D"],
+            "default_horizon": "60D",
+            "horizons": {"60D": _horizon_dict(ref_px, q50, stance, active)},
+            "validation": {},
+        }
+
+    try:
+        base_dt = datetime(2026, 11, 18, 12, 0, tzinfo=timezone.utc)
+        with Session() as session:
+            # Day 1: Bullish at $4.55 targeting $5.20
+            session.add(
+                LongTermOutlookSnapshot(
+                    symbol="HG=F",
+                    as_of_date="2026-11-18",
+                    payload_json=_payload("2026-11-18", 4.55, 5.20, "BULLISH", True),
+                    model_version="lt_committee_v5",
+                    generated_at=base_dt,
+                )
+            )
+            # Day 2: Spot rallied to $5.04 -> Neutral
+            session.add(
+                LongTermOutlookSnapshot(
+                    symbol="HG=F",
+                    as_of_date="2026-11-19",
+                    payload_json=_payload("2026-11-19", 5.04, 5.20, "NEUTRAL", False),
+                    model_version="lt_committee_v5",
+                    generated_at=base_dt + timedelta(days=1),
+                )
+            )
+            # Day 3: Latest snapshot -> Neutral at $5.08
+            session.add(
+                LongTermOutlookSnapshot(
+                    symbol="HG=F",
+                    as_of_date="2026-11-20",
+                    payload_json=_payload("2026-11-20", 5.08, 5.20, "NEUTRAL", False),
+                    model_version="lt_committee_v5",
+                    generated_at=base_dt + timedelta(days=2),
+                )
+            )
+            session.commit()
+
+        resp = client.get("/api/outlook/long-term/HG=F")
+        assert resp.status_code == 200
+        body = resp.json()
+        prev = body["horizons"]["60D"]["previous"]
+        assert prev is not None
+        assert prev["as_of_date"] == "2026-11-18"
+        assert prev["stance"] == "BULLISH"
+        assert prev["reference_price"] == pytest.approx(4.55)
+        assert prev["target_price_q50"] == pytest.approx(5.20)
+    finally:
+        engine.dispose()
+
+
 def test_dockerfile_copies_long_term_package():
     """Guard against HF Space / Docker startup ModuleNotFoundError for long_term."""
     from pathlib import Path
@@ -1323,5 +1444,131 @@ def test_macro_scorecard_v2_weights_modern_drivers_and_arb_polarity():
         + 0.10 * card.pillars["trend_structure"].score
     )
     assert abs(card.composite_score - round(expected, 4)) <= 1e-3
+
+
+def test_honest_macro_telemetry_separates_oecd_from_fred_core():
+    """OECD SDMX alone must NOT report fred_macro_enabled=True."""
+    daily = _make_synthetic_daily_panel(n_bdays=900, seed=101)
+    fred_all = _make_synthetic_fred(daily.index, seed=101)
+
+    oecd_only = {
+        k: v for k, v in fred_all.items() if k in ("USALOLITONOSTSAM", "CHNLOLITONOSTSAM")
+    }
+    b_oecd = build_long_term_feature_panel(daily, target_symbol="HG=F", fred_frames=oecd_only)
+    assert b_oecd.fred_macro_enabled is False
+    assert b_oecd.oecd_cli_enabled is True
+    assert b_oecd.fred_series_loaded == 0
+    assert b_oecd.fred_series_expected == 7
+    assert "DGS10" in b_oecd.missing_macro_series
+    assert "WALCL" in b_oecd.missing_macro_series
+    assert "USALOLITONOSTSAM" not in b_oecd.missing_macro_series
+
+    b_full = build_long_term_feature_panel(daily, target_symbol="HG=F", fred_frames=fred_all)
+    assert b_full.fred_macro_enabled is True
+    assert b_full.oecd_cli_enabled is True
+    assert b_full.fred_series_loaded == 5  # synthetic helper provides 5 of 7 core FRED series
+    assert b_full.fred_series_expected == 7
+    assert set(b_full.missing_macro_series) == {"T10Y2Y", "INDPRO"}
+
+
+def test_long_term_audit_readonly_and_markdown_feed_health(monkeypatch):
+    """long_term_audit.run_audit enforces persist_physical_to_db=False and renders new columns."""
+    from long_term.schemas import (
+        LongTermDataWindow,
+        LongTermOutlookResponse,
+        LongTermValidationSummary,
+    )
+    from scripts import long_term_audit
+
+    captured: dict = {}
+
+    def fake_report(**kwargs):
+        captured.update(kwargs)
+        return LongTermOutlookResponse(
+            status="ok",
+            symbol="HG=F",
+            as_of_date="2026-12-24",
+            model_version="lt_committee_v5",
+            source="snapshot",
+            current_price=5.455,
+            data_window=LongTermDataWindow(
+                start_date="2011-12-30",
+                end_date="2026-12-24",
+                weekly_bars=783,
+                years_covered=15.06,
+                fred_macro_enabled=False,
+                oecd_cli_enabled=True,
+                fred_series_loaded=0,
+                fred_series_expected=7,
+                missing_macro_series=["DGS10", "WALCL"],
+                physical_data_enabled=True,
+                cot_positioning_enabled=True,
+            ),
+            horizons={},
+            validation={
+                "120D": LongTermValidationSummary(
+                    horizon_key="120D",
+                    horizon_weeks=26,
+                    purge_gap_weeks=26,
+                    annualisation=2.0,
+                    n_folds=10,
+                    n_purged_oos_samples=430,
+                    n_non_overlapping_samples=17,
+                    directional_accuracy=0.58,
+                    non_overlapping_da=0.53,
+                    mae_vs_naive_zero=0.99,
+                    mae_vs_theta=0.98,
+                    theta_directional_accuracy=0.51,
+                    sharpe_ratio=0.18,
+                    non_overlapping_sharpe=0.39,
+                    pi80_coverage=0.80,
+                    pi50_coverage=0.50,
+                    pinball_loss_mean=0.04,
+                    pinball_skill_vs_empirical=0.02,
+                    brier_score=0.66,
+                    regime_accuracy=0.36,
+                    quantile_crossing_rate=0.0,
+                    crps_skill=0.068,
+                    dv_capture_share=0.271,
+                    mz_beta=0.77,
+                )
+            },
+        )
+
+    monkeypatch.setattr(long_term_audit, "generate_long_term_outlook_report", fake_report)
+    monkeypatch.setattr(long_term_audit, "_open_readonly_session", lambda: None)
+
+    summary_lines: list[str] = []
+    monkeypatch.setattr("builtins.print", lambda *args, **kw: summary_lines.append(" ".join(map(str, args))))
+    rc = long_term_audit.run_audit(symbol="HG=F", strict=False)
+    assert rc == 0
+    assert captured.get("persist_physical_to_db") is False
+    md = "\n".join(summary_lines)
+    assert "Feed Health:" in md
+    assert "FRED `0/7`" in md
+    assert "OECD CLI `ON`" in md
+    assert "FEED_DEGRADED" in md
+    assert "MAE/0" in md and "CRPS" in md and "CapSh" in md and "MZb" in md
+    assert "0.9900" in md and "+0.0680" in md and "27.1%" in md and "0.77" in md
+
+
+def test_faz2_season_sin_removed_from_structural_core_and_default_tabm_loss():
+    """60D excludes season_sin; all horizons retain default CCC+MADL TabM loss until Faz 4."""
+    from long_term.model import (
+        LEADING_20D_POOL_EXTRA,
+        MODEL_FEATURES,
+        STRUCTURAL_CORE_FEATURES,
+        LongTermModelParams,
+    )
+
+    assert "season_sin" not in STRUCTURAL_CORE_FEATURES
+    assert "season_sin" not in MODEL_FEATURES
+    # 20D extra pool retains season_sin untouched
+    assert "season_sin" in LEADING_20D_POOL_EXTRA
+
+    p = LongTermModelParams()
+    assert not hasattr(p, "effective_tabm_loss_weights")
+    assert p.ccc_loss_weight == 0.25
+    assert p.madl_loss_weight == 0.08
 
 

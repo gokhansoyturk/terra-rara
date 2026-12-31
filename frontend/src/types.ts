@@ -566,6 +566,15 @@ export interface LongTermEnsembleComponents {
   dispersion_scale?: number | null;
 }
 
+export interface LongTermHorizonPreviousState {
+  as_of_date?: string | null;
+  reference_price: number;
+  target_price_q50?: number | null;
+  stance: LongTermStance;
+  institutional_rating?: LongTermInstitutionalRating | null;
+  signal_active?: boolean | null;
+}
+
 export interface LongTermHorizonForecast {
   horizon_key: LongTermHorizonKey;
   horizon_label: string;
@@ -605,6 +614,7 @@ export interface LongTermHorizonForecast {
   scenario_target_price?: number | null;
   invalidation_return?: number | null;
   invalidation_price?: number | null;
+  previous?: LongTermHorizonPreviousState | null;
   components: LongTermEnsembleComponents;
   key_drivers: LongTermDriverItem[];
 }

@@ -532,10 +532,51 @@ describe('LongTermOutlookPanel', () => {
     const tablist = screen.getByRole('tablist', { name: 'Long-term forecast horizon' });
     fireEvent.click(within(tablist).getByRole('tab', { name: /1 Month \(20D\)/i }));
     expect(screen.getByTestId('lt-hold-zone')).toHaveTextContent(/Hold Zone.*\$4\.82 – \$5\.26/);
+    expect(screen.getByTestId('lt-target-price')).toHaveTextContent('$5.04');
+    expect(screen.getByTestId('lt-price-ladder')).toBeVisible();
     expect(screen.getByTestId('lt-stance-readout')).toHaveTextContent('NEUTRAL');
     expect(screen.getByTestId('lt-edge-cue')).toHaveTextContent('No clear edge');
     expect(within(details).getByText(/CatBoost-MQ \(15%\)/)).toBeVisible();
     expect(within(details).getByText(/5\.8% · 46%/)).toBeVisible();
+  });
+
+  it('renders previous-snapshot transition chip and ghost pin when spot walks into hold zone', () => {
+    const transitionFixture: LongTermOutlookResponse = {
+      ...OUTLOOK_FIXTURE,
+      default_horizon: '60D',
+      horizons: {
+        ...OUTLOOK_FIXTURE.horizons,
+        '60D': {
+          ...OUTLOOK_FIXTURE.horizons['60D'],
+          reference_price: 5.08,
+          target_price_q50: 5.2,
+          expected_return: 0.0236,
+          expected_return_pct: 2.36,
+          price_q25: 4.88,
+          price_q75: 5.52,
+          stance: 'NEUTRAL',
+          institutional_rating: 'NEUTRAL',
+          signal_active: false,
+          previous: {
+            as_of_date: '2026-11-18',
+            reference_price: 4.55,
+            target_price_q50: 5.2,
+            stance: 'BULLISH',
+            institutional_rating: 'OVERWEIGHT',
+            signal_active: true,
+          },
+        },
+      },
+    };
+
+    render(<LongTermOutlookPanel data={transitionFixture} />);
+
+    expect(screen.getByTestId('lt-target-price')).toHaveTextContent('$5.20');
+    expect(screen.getByTestId('lt-expected-move')).toHaveTextContent('+2.36%');
+    expect(screen.getByTestId('lt-hold-zone')).toHaveTextContent(/Hold Zone.*\$4\.88 – \$5\.52/);
+    expect(screen.getByTestId('lt-transition-chip')).toHaveTextContent('Bull ($4.55) → Neu ($5.08)');
+    expect(screen.getByTestId('lt-price-ladder')).toBeVisible();
+    expect(screen.getByTestId('lt-ghost-pin')).toBeInTheDocument();
   });
 });
 

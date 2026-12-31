@@ -4,6 +4,9 @@
 
 This document is the single technical reference for Terra Rara's live forecasting engines, calibration layers, symbol-set governance, quality gates, and mandatory zero-leakage replay standard. All parameters reflect the live code under `backend/deep_learning/`, `backend/long_term/`, and `backend/app/quality_gate.py`.
 
+> [!NOTE]
+> Sections 2–3 document the **current production baseline** — not immutable architectural constraints. Any model family, feature set, loss function, foundation prior, or calibration design may be challenged and superseded through hypothesis-driven research that passes Section 4.2 and `@GEMINI.md`.
+
 ---
 
 ## 1. Horizon Separation & Return Contracts
@@ -152,12 +155,14 @@ Candidate models never overwrite active serving rows or Hugging Face Hub state d
 
 T+1 `sharpe_ratio`, `tail_capture_rate`, and variance ratio are non-blocking diagnostics on weekly-primary TFT models. `evaluate_quality_gate_v2` and `evaluate_long_term_quality_gate` implement the 3-tier scientific gate (Structural Invariants, Proper Scoring/CC_p, Econometric Edge + non-bypassable `TinyBenchmaxxing` checks).
 
-### 4.2 Mandatory Real-Time Zero-Leakage Replay Gate
+### 4.2 Mandatory Real-Time Zero-Leakage Replay Gate (`anti-tiny-eval`)
 
-No modeling, feature, ensemble-weight, or calibration change (5D or Long-Term) may be accepted or promoted from aggregate summary tables alone. Every change must:
-1. Pass a strictly causal expanding-origin chronological replay (inputs truncated `<= t`, unsettled targets `> t - H` masked).
-2. Verify future-corruption mutant invariance (`max_diff == 0.0`).
-3. Report **both** a non-overlapping slice-by-slice table (entry → settlement dates, realized vs. predicted `%` and `[q10, q90]`, direction hit/miss, `|pred|/|actual|`, PI80, post-cost net PnL) **and** aggregate replay metrics (`Dir %`, `PI80 %`, `MAE`, `R²`, `RealHit40`, `TinyFalseHit`, multi-offset 4bp/8bp net Sharpe/PF/MDD/CumRet).
+No modeling, feature, loss, ensemble-weight, or calibration change (5D or Long-Term 20D/60D/120D) may be accepted or promoted from aggregate summary tables alone. Every change must follow our published **`anti-tiny-eval>=1.0.2`** Four-Pillar Protocol (see `@GEMINI.md` Section 2):
+1. **Pillar 1 — Zero-Leakage Verification:** Pass a strictly causal expanding-origin chronological replay (inputs truncated `<= t`, unsettled targets `> t - H` masked), `non_monotonic_future_corruption_test` (`max_diff == 0.0`), and `cross_window_perturbation_test` / `batch_independence_test` whenever batched or foundation models are involved.
+2. **Pillar 2 — Unconditional Proper Scoring (Principle 1):** Report full-sample `CRPS` / `CRPS Skill`, `FZ0`, `PI80` coverage & `Christoffersen CC`, `Mincer-Zarnowitz beta`, `Clark-West`, and `BalancedDA` / `SignCollapse` guards without imposing outcome-conditioned magnitude floors on Bayes-optimal unconditional means.
+3. **Pillar 3 — Zero-Parameter Capture Decomposition:** Report `DV = DV_cap + DV_tiny + DV_over` shares (`DV_cap/DV`, `DV_tiny/DV`, `DV_over/DV`) and `AUC_cap` (plus pointwise `|pred|/|actual|` and `cap`/`tiny`/`over` role in slice tables — never rely on scale-blind `Dir HIT/MISS` alone).
+4. **Pillar 4 — Magnitude-Sensitive Multi-Regime Utility & Overfit Control:** Report multi-offset `4bp`/`8bp` post-cost **`vol_clipped` magnitude-sensitive** net Sharpe, PF, MDD, and CumRet (raw `sign` PnL only as a secondary diagnostic), `DSR`, `CSCV PBO`, and `two_half_ic_consistency` across **bull, bear, and choppy regimes** (never trailing-bull slices alone).
+5. **Required Presentation:** Report **both** the concrete non-overlapping chronological slice-by-slice table (entry → settlement dates, entry & realized price, realized `%`, zero-leakage `q50` `%` & `[q10, q90]`, `|pred|/|actual|` & `DV` class, `PI80`, `vol_clipped` 4bp/8bp net PnL) **and** the Four-Pillar multi-regime aggregate summary.
 
 ---
 

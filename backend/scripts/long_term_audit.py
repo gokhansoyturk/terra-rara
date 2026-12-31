@@ -140,8 +140,27 @@ def format_markdown_summary(audit_payload: dict[str, Any]) -> str:
             f"**Spot:** `${_fmt_num(audit_payload.get('current_price'), 4)}` · "
             f"**Gate Status:** `{'ALL PASS' if audit_payload.get('all_passed') else 'BREACH'}`"
         ),
-        "",
     ]
+
+    dw = audit_payload.get("data_window") or {}
+    if isinstance(dw, dict) and dw:
+        fred_loaded = int(dw.get("fred_series_loaded") or 0)
+        fred_expected = int(dw.get("fred_series_expected") or 7)
+        oecd_on = bool(dw.get("oecd_cli_enabled"))
+        lme_on = bool(dw.get("physical_data_enabled"))
+        cot_on = bool(dw.get("cot_positioning_enabled"))
+        missing_macro = [str(m) for m in (dw.get("missing_macro_series") or []) if m]
+        health_line = (
+            f"- **Feed Health:** FRED `{fred_loaded}/{fred_expected}` · "
+            f"OECD CLI `{'ON' if oecd_on else 'OFF'}` · "
+            f"LME `{'ON' if lme_on else 'OFF'}` · "
+            f"COT `{'ON' if cot_on else 'OFF'}`"
+        )
+        if missing_macro or fred_loaded < fred_expected:
+            missing_str = ", ".join(missing_macro) if missing_macro else "unknown"
+            health_line += f" · ⚠️ `FEED_DEGRADED` (Missing: `{missing_str}`)"
+        lines.append(health_line)
+    lines.append("")
 
     horizons = audit_payload.get("horizons") or {}
     if not horizons:
@@ -150,8 +169,8 @@ def format_markdown_summary(audit_payload: dict[str, Any]) -> str:
 
     lines.extend(
         [
-            "| Horizon | Stance | Scenario / Hold Zone | Invalidation | q50 Median | OOS DA | NO-DA | RH40 | ScenRH40 | PF | CCC | R² | PI80 | Gate |",
-            "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+            "| Horizon | Stance | Scenario / Hold Zone | Invalidation | q50 Median | OOS DA | NO-DA | MAE/0 | CRPS | CapSh | MZb | RH40 | ScenRH40 | PF | CCC | R² | PI80 | Gate |",
+            "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
         ]
     )
 
@@ -176,6 +195,8 @@ def format_markdown_summary(audit_payload: dict[str, Any]) -> str:
         lines.append(
             f"| **{hkey}** | `{stance}` | {zone} | {inv_str} | {q50_str} | "
             f"{_fmt_pct(val.get('directional_accuracy'), 1)} | {_fmt_pct(val.get('non_overlapping_da'), 1)} | "
+            f"{_fmt_num(val.get('mae_vs_naive_zero'), 4)} | {_fmt_num(val.get('crps_skill'), 4, True)} | "
+            f"{_fmt_pct(val.get('dv_capture_share'), 1)} | {_fmt_num(val.get('mz_beta'), 2)} | "
             f"{_fmt_pct(rh40, 1)} | {_fmt_pct(scen_rh40, 1)} | {_fmt_num(val.get('scenario_profit_factor'), 2)} | "
             f"{_fmt_num(val.get('ccc'), 3, True)} | {_fmt_pct(val.get('r2_zero'), 1, True)} | "
             f"{_fmt_pct(val.get('pi80_coverage'), 0)} | `{gate_label}` |"
@@ -220,6 +241,7 @@ def run_audit(
             symbol=symbol,
             allow_network=allow_network,
             lookback_years=lookback_years,
+            persist_physical_to_db=False,
         )
     finally:
         if session is not None:

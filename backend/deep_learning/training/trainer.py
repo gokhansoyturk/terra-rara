@@ -2088,16 +2088,100 @@ def train_tft_model(
                 logger.debug("Test HAR-GJR scale skipped (fail-open): %s", har_test_exc)
 
         test_skew_tilt = None
+        tactical_5d_test_metrics: Optional[dict[str, Any]] = None
         if tactical_5d_params.get("enabled") and test_origin_pos_cqr is not None:
             try:
-                from deep_learning.calibration.tactical_5d import predict_tactical_5d
+                from app.eval_metrics import dv_decomposition_metrics
+                from deep_learning.calibration.tactical_5d import (
+                    _brier_3class,
+                    compute_triple_barrier_and_excursion_targets,
+                    predict_tactical_5d,
+                )
 
-                test_skew_tilt = predict_tactical_5d(
+                tac_out = predict_tactical_5d(
                     master_df,
                     tactical_5d_params,
                     har_gjr_params=har_gjr_params,
                     positions=test_origin_pos_cqr,
-                )["skew_tilt"]
+                )
+                test_skew_tilt = tac_out["skew_tilt"]
+
+                y_5d_test = np.sum(np.asarray(y_actual_path, dtype=np.float64), axis=1)
+                n_tac = min(len(y_5d_test), len(tac_out["p_bull"]))
+                if n_tac >= 5:
+                    sig_tac = np.asarray(tac_out["sigma_5d"][:n_tac], dtype=np.float64)
+                    probs_tac = np.clip(
+                        np.column_stack(
+                            [
+                                tac_out["p_bear"][:n_tac],
+                                tac_out["p_range"][:n_tac],
+                                tac_out["p_bull"][:n_tac],
+                            ]
+                        ),
+                        1e-6,
+                        1.0,
+                    )
+                    probs_tac /= probs_tac.sum(axis=1, keepdims=True)
+                    act_mask = np.asarray(tac_out["signal_active"][:n_tac], dtype=bool)
+                    scen_ret_t = np.asarray(tac_out["primary_scenario_return"][:n_tac], dtype=np.float64)
+                    y_tac_sub = y_5d_test[:n_tac]
+
+                    # Realized 3-class triple-barrier labels strictly for untouched test scoring
+                    cls_val: Optional[np.ndarray] = None
+                    try:
+                        sig_full = np.full(len(master_df), np.nan, dtype=np.float64)
+                        pos_sub = np.asarray(test_origin_pos_cqr[:n_tac], dtype=int)
+                        valid_pos = (pos_sub >= 0) & (pos_sub < len(master_df))
+                        sig_full[pos_sub[valid_pos]] = sig_tac[valid_pos]
+                        tgt_all = compute_triple_barrier_and_excursion_targets(
+                            master_df,
+                            sig_full,
+                            horizon=int(cfg.forecast.primary_horizon_days),
+                            barrier_kappa=float(tactical_5d_params.get("barrier_kappa", 1.15)),
+                            close_thresh=float(tactical_5d_params.get("close_thresh", 0.55)),
+                        )
+                        cls_pick = tgt_all["y_cls"][pos_sub]
+                        if np.all(cls_pick >= 0):
+                            cls_val = cls_pick.astype(int)
+                    except Exception:
+                        cls_val = None
+
+                    if cls_val is None:
+                        cthr = float(tactical_5d_params.get("close_thresh", 0.55))
+                        cls_val = np.where(
+                            y_tac_sub >= cthr * sig_tac,
+                            2,
+                            np.where(y_tac_sub <= -cthr * sig_tac, 0, 1),
+                        ).astype(int)
+
+                    brier_t = float(_brier_3class(probs_tac, cls_val))
+                    ll_t = float(-np.mean(np.log(probs_tac[np.arange(n_tac), cls_val])))
+                    act_cov = float(np.mean(act_mask))
+                    tac_summary: dict[str, Any] = {
+                        "sample_count": int(n_tac),
+                        "active_count": int(np.sum(act_mask)),
+                        "active_coverage": round(act_cov, 4),
+                        "brier_score": round(brier_t, 5),
+                        "log_loss": round(ll_t, 5),
+                    }
+                    valid_act = act_mask & np.isfinite(scen_ret_t) & np.isfinite(y_tac_sub)
+                    if int(np.sum(valid_act)) >= 5:
+                        y_a = y_tac_sub[valid_act]
+                        p_a = scen_ret_t[valid_act]
+                        s_a = sig_tac[valid_act]
+                        tac_summary["active_da"] = round(
+                            float(np.mean(np.sign(y_a) == np.sign(p_a))), 4
+                        )
+                        dv_a = dv_decomposition_metrics(y_a, p_a, sigma=s_a, tau=1.0)
+                        tac_summary["dv_capture_share"] = round(float(dv_a["dv_capture_share"]), 4)
+                        tac_summary["dv_tiny_illusion_share"] = round(
+                            float(dv_a["dv_tiny_illusion_share"]), 4
+                        )
+                        tac_summary["dv_overshoot_share"] = round(
+                            float(dv_a["dv_overshoot_share"]), 4
+                        )
+                        tac_summary["auc_cap"] = round(float(dv_a["auc_cap"]), 4)
+                    tactical_5d_test_metrics = tac_summary
             except Exception as tac_test_exc:
                 logger.debug("Test Tactical 5D skew skipped (fail-open): %s", tac_test_exc)
 
@@ -2158,6 +2242,7 @@ def train_tft_model(
         "foundation_prior": foundation_prior,
         "har_gjr": har_gjr_params,
         "tactical_5d": tactical_5d_params,
+        "tactical_5d_test_metrics": tactical_5d_test_metrics,
         "split_dates": split_dates,
         "test_metrics": test_metrics,
         "variable_importance": var_importance,

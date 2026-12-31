@@ -90,6 +90,7 @@ def main() -> int:
     )
 
     report = evaluate_quality_gate_v2(metrics)
+    diag = report.diagnostics or {}
     print(
         "Quality gate tiers: "
         f"score={report.quality_score:.1f}/100 "
@@ -97,6 +98,32 @@ def main() -> int:
         f"probabilistic={report.tier_status['probabilistic']} "
         f"utility={report.tier_status['econometric_utility']}"
     )
+    print(
+        "Pillar-1 anti-tiny diagnostics: "
+        f"DVCapSh={_fmt(diag.get('weekly_dv_capture_share'))} "
+        f"DVTinySh={_fmt(diag.get('weekly_dv_tiny_illusion_share'))} "
+        f"DVOverSh={_fmt(diag.get('weekly_dv_overshoot_share'))} "
+        f"AUCcap={_fmt(diag.get('weekly_auc_cap'))} "
+        f"FZ0={_fmt(diag.get('weekly_fz0_loss_05'))} "
+        f"MZBeta={_fmt(diag.get('weekly_mz_beta'))} "
+        f"CW_p={_fmt(diag.get('weekly_cw_p'))} "
+        f"PT_p={_fmt(diag.get('weekly_pt_p'))} "
+        f"ShrinkageRegime={diag.get('weekly_shrinkage_regime') or 'n/a'}"
+    )
+    tac_metrics = data.get("tactical_5d_test_metrics")
+    if isinstance(tac_metrics, dict) and tac_metrics:
+        print(
+            "Tactical 5D v8 (Pillar-2 Actionable): "
+            f"n={tac_metrics.get('sample_count', 'n/a')} "
+            f"ActiveCov={_fmt(tac_metrics.get('active_coverage'))} "
+            f"ActiveDA={_fmt(tac_metrics.get('active_da'))} "
+            f"Brier={_fmt(tac_metrics.get('brier_score'))} "
+            f"LogLoss={_fmt(tac_metrics.get('log_loss'))} "
+            f"DVCapSh={_fmt(tac_metrics.get('dv_capture_share'))} "
+            f"DVTinySh={_fmt(tac_metrics.get('dv_tiny_illusion_share'))} "
+            f"DVOverSh={_fmt(tac_metrics.get('dv_overshoot_share'))} "
+            f"AUCcap={_fmt(tac_metrics.get('auc_cap'))}"
+        )
     for warning in report.warnings:
         print(f"QUALITY GATE WARNING: {warning}")
 

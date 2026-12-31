@@ -6,10 +6,11 @@ import io
 import logging
 import os
 import tempfile
-from dataclasses import dataclass
+import time
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Iterable, Optional
+from typing import Any, Iterable, Mapping, Optional
 
 import numpy as np
 import pandas as pd
@@ -157,6 +158,10 @@ class LongTermPanelBundle:
     symbols_used: list[str]
     physical_data_enabled: bool = False
     cot_positioning_enabled: bool = False
+    oecd_cli_enabled: bool = False
+    fred_series_loaded: int = 0
+    fred_series_expected: int = 7
+    missing_macro_series: list[str] = field(default_factory=list)
 
 
 def _normalize_bar_calendar_dates(raw_dates: pd.Series, utc_ts: pd.Series) -> pd.Series:
@@ -453,6 +458,265 @@ OECD_CLI_SERIES_MAP: dict[str, str] = {
     "USA": "USALOLITONOSTSAM",
     "CHN": "CHNLOLITONOSTSAM",
 }
+OECD_CLI_SERIES_IDS: tuple[str, ...] = tuple(OECD_CLI_SERIES_MAP.values())
+FRED_CORE_SERIES_IDS: tuple[str, ...] = tuple(
+    sid for sid in FRED_SERIES_LAG_DAYS if sid not in OECD_CLI_SERIES_IDS
+)
+DEFAULT_MACRO_START_DATE = "2010-01-01"
+_RETRYABLE_HTTP_STATUSES = frozenset({429, 500, 502, 503, 504})
+
+
+def _http_get_with_retry(
+    requests_mod: Any,
+    url: str,
+    *,
+    params: Optional[dict[str, Any]] = None,
+    headers: Optional[dict[str, str]] = None,
+    timeout: float = 15.0,
+    max_attempts: int = 2,
+    backoff_seconds: float = 0.6,
+) -> Any:
+    """GET wrapper preserving direct ``requests.get`` monkeypatchability with bounded retry."""
+    last_exc: Optional[BaseException] = None
+    last_resp: Any = None
+    attempts = max(1, int(max_attempts))
+    for attempt in range(attempts):
+        try:
+            resp = requests_mod.get(
+                url,
+                params=params,
+                headers=headers,
+                timeout=timeout,
+            )
+            last_resp = resp
+            status = getattr(resp, "status_code", 200)
+            if status in _RETRYABLE_HTTP_STATUSES and attempt + 1 < attempts:
+                time.sleep(backoff_seconds * (attempt + 1))
+                continue
+            return resp
+        except Exception as exc:
+            last_exc = exc
+            if attempt + 1 < attempts:
+                time.sleep(backoff_seconds * (attempt + 1))
+                continue
+    if last_exc is not None:
+        raise last_exc
+    return last_resp
+
+
+def _normalize_macro_frame(df: pd.DataFrame) -> pd.DataFrame:
+    if df is None or df.empty or not {"date", "value"}.issubset(df.columns):
+        return pd.DataFrame(columns=["date", "value"])
+    cand = df[["date", "value"]].copy()
+    dt = pd.to_datetime(cand["date"], errors="coerce")
+    if getattr(dt.dt, "tz", None) is not None:
+        dt = dt.dt.tz_convert(timezone.utc).dt.tz_localize(None)
+    cand["date"] = dt.dt.normalize()
+    cand["value"] = pd.to_numeric(cand["value"], errors="coerce")
+    cand = cand.replace([np.inf, -np.inf], np.nan)
+    cand = (
+        cand.dropna(subset=["date", "value"])
+        .drop_duplicates(subset=["date"], keep="last")
+        .sort_values("date")
+        .reset_index(drop=True)
+    )
+    return cand
+
+
+def _merge_macro_frames(base_df: Optional[pd.DataFrame], live_df: Optional[pd.DataFrame]) -> pd.DataFrame:
+    b = _normalize_macro_frame(base_df) if base_df is not None else pd.DataFrame(columns=["date", "value"])
+    l = _normalize_macro_frame(live_df) if live_df is not None else pd.DataFrame(columns=["date", "value"])
+    if b.empty:
+        return l
+    if l.empty:
+        return b
+    merged = pd.concat([b, l], ignore_index=True)
+    return (
+        merged.drop_duplicates(subset=["date"], keep="last")
+        .sort_values("date")
+        .reset_index(drop=True)
+    )
+
+
+def load_macro_series_from_db(
+    session: Any,
+    series_ids: Iterable[str] = tuple(FRED_SERIES_LAG_DAYS.keys()),
+    *,
+    start_date: str = DEFAULT_MACRO_START_DATE,
+) -> dict[str, pd.DataFrame]:
+    """Load persisted FRED/OECD macro series from ``macro_series_data`` (fail-open)."""
+    if session is None:
+        return {}
+    id_list = list(dict.fromkeys(str(s).strip() for s in series_ids if str(s).strip()))
+    if not id_list:
+        return {}
+    try:
+        from app.models import MacroSeriesData
+
+        start_ts = pd.Timestamp(start_date)
+        cutoff = datetime(start_ts.year, start_ts.month, start_ts.day, tzinfo=timezone.utc)
+        rows = (
+            session.query(
+                MacroSeriesData.series_id,
+                MacroSeriesData.date,
+                MacroSeriesData.value,
+            )
+            .filter(
+                MacroSeriesData.series_id.in_(id_list),
+                MacroSeriesData.date >= cutoff,
+            )
+            .order_by(MacroSeriesData.series_id.asc(), MacroSeriesData.date.asc())
+            .all()
+        )
+        if not rows:
+            return {}
+        grouped: dict[str, list[tuple[Any, float]]] = {}
+        for sid, dt_raw, val in rows:
+            if sid is None or dt_raw is None or val is None:
+                continue
+            val_f = float(val)
+            if not np.isfinite(val_f):
+                continue
+            ts = pd.Timestamp(dt_raw)
+            if ts.tzinfo is not None:
+                ts = ts.tz_convert(timezone.utc).tz_localize(None)
+            grouped.setdefault(str(sid), []).append((ts.normalize(), val_f))
+        out: dict[str, pd.DataFrame] = {}
+        for sid, items in grouped.items():
+            df = _normalize_macro_frame(pd.DataFrame(items, columns=["date", "value"]))
+            if not df.empty:
+                out[sid] = df
+        return out
+    except Exception as exc:
+        logger.warning("Macro DB load skipped (fail-open): %s", exc)
+        return {}
+
+
+def _filter_changed_macro_rows(
+    incoming_frames: Mapping[str, pd.DataFrame],
+    existing_frames: Optional[Mapping[str, pd.DataFrame]],
+    *,
+    tol: float = 1e-9,
+) -> dict[str, pd.DataFrame]:
+    """Return only valid macro observations that are new or materially changed vs DB."""
+    changed: dict[str, pd.DataFrame] = {}
+    existing_map = existing_frames or {}
+    for sid, raw_df in incoming_frames.items():
+        clean_in = _normalize_macro_frame(raw_df)
+        if clean_in.empty:
+            continue
+        clean_ex = _normalize_macro_frame(existing_map.get(sid)) if sid in existing_map else pd.DataFrame()
+        if clean_ex.empty:
+            changed[sid] = clean_in
+            continue
+        ex_map = dict(zip(clean_ex["date"].tolist(), clean_ex["value"].astype(float).tolist()))
+        keep_mask: list[bool] = []
+        for dt_val, val in zip(clean_in["date"].tolist(), clean_in["value"].astype(float).tolist()):
+            prev = ex_map.get(dt_val)
+            keep_mask.append(prev is None or abs(val - prev) > tol)
+        delta_df = clean_in.loc[keep_mask].reset_index(drop=True)
+        if not delta_df.empty:
+            changed[sid] = delta_df
+    return changed
+
+
+def upsert_macro_series_to_db(
+    session: Any,
+    frames: Mapping[str, pd.DataFrame],
+    *,
+    sources: Optional[Mapping[str, str]] = None,
+    existing_frames: Optional[Mapping[str, pd.DataFrame]] = None,
+    commit: bool = False,
+) -> int:
+    """Idempotently upsert FRED/OECD macro observations into ``macro_series_data`` (fail-open).
+
+    Uses ``ON CONFLICT (series_id, date) DO UPDATE ... WHERE value IS DISTINCT FROM``
+    so unchanged rows never churn tuples or ``fetched_at``. When ``commit=False``,
+    writes run inside a savepoint so a fail-open error cannot poison an active
+    outer transaction.
+    """
+    if session is None or not frames:
+        return 0
+    try:
+        from app.models import MacroSeriesData
+
+        bind = session.get_bind()
+        dialect_name = str(getattr(getattr(bind, "dialect", None), "name", "") or "").lower()
+        if dialect_name.startswith("postgres"):
+            from sqlalchemy.dialects.postgresql import insert as dialect_insert
+
+            batch_size = 500
+        elif dialect_name.startswith("sqlite"):
+            from sqlalchemy.dialects.sqlite import insert as dialect_insert
+
+            # 150 rows * 5 params = 750 < legacy SQLite 999 parameter limit
+            batch_size = 150
+        else:
+            return 0
+
+        delta_frames = (
+            _filter_changed_macro_rows(frames, existing_frames)
+            if existing_frames is not None
+            else {sid: _normalize_macro_frame(df) for sid, df in frames.items()}
+        )
+        now_utc = datetime.now(timezone.utc)
+        src_map = sources or {}
+        payload: list[dict[str, Any]] = []
+        for sid, df in delta_frames.items():
+            if df is None or df.empty:
+                continue
+            src_label = str(src_map.get(sid, "fred"))[:32]
+            for dt_val, val in zip(df["date"].tolist(), df["value"].astype(float).tolist()):
+                if not np.isfinite(val):
+                    continue
+                ts = pd.Timestamp(dt_val)
+                dt_utc = datetime(ts.year, ts.month, ts.day, tzinfo=timezone.utc)
+                payload.append(
+                    {
+                        "series_id": str(sid)[:40],
+                        "date": dt_utc,
+                        "value": float(val),
+                        "source": src_label,
+                        "fetched_at": now_utc,
+                    }
+                )
+        if not payload:
+            return 0
+
+        def _execute_batches() -> int:
+            affected = 0
+            for start in range(0, len(payload), batch_size):
+                batch = payload[start : start + batch_size]
+                stmt = dialect_insert(MacroSeriesData).values(batch)
+                stmt = stmt.on_conflict_do_update(
+                    index_elements=["series_id", "date"],
+                    set_={
+                        "value": stmt.excluded.value,
+                        "source": stmt.excluded.source,
+                        "fetched_at": stmt.excluded.fetched_at,
+                    },
+                    where=MacroSeriesData.value.is_distinct_from(stmt.excluded.value),
+                )
+                result = session.execute(stmt)
+                rowcount = getattr(result, "rowcount", None)
+                affected += int(rowcount) if (rowcount is not None and rowcount >= 0) else len(batch)
+            return affected
+
+        if commit:
+            affected_rows = _execute_batches()
+            session.commit()
+            return affected_rows
+
+        with session.begin_nested():
+            return _execute_batches()
+    except Exception as exc:
+        logger.warning("Macro DB upsert skipped (fail-open): %s", exc)
+        if commit:
+            try:
+                session.rollback()
+            except Exception:
+                pass
+        return 0
 
 
 def fetch_oecd_cli_frames(
@@ -471,37 +735,41 @@ def fetch_oecd_cli_frames(
     out: dict[str, pd.DataFrame] = {}
     headers = {"User-Agent": "CopperMind/1.0 (Commodity Research)"}
     try:
-        resp = requests.get(
+        resp = _http_get_with_retry(
+            requests,
             OECD_SDMX_CLI_URL,
             params={"startPeriod": start_period, "format": "csvfilewithlabels"},
             headers=headers,
             timeout=timeout_seconds,
+            max_attempts=2,
+            backoff_seconds=0.6,
         )
-        if resp.status_code != 200 or not resp.text:
+        if resp is None or resp.status_code != 200 or not resp.text:
+            logger.warning(
+                "OECD SDMX CLI fetch returned HTTP %s",
+                getattr(resp, "status_code", "none"),
+            )
             return out
         raw = pd.read_csv(io.StringIO(resp.text))
         if not {"REF_AREA", "TIME_PERIOD", "OBS_VALUE"}.issubset(raw.columns):
+            logger.warning("OECD SDMX CLI response missing expected columns: %s", list(raw.columns))
             return out
         for area, series_id in OECD_CLI_SERIES_MAP.items():
             sub = raw.loc[raw["REF_AREA"] == area, ["TIME_PERIOD", "OBS_VALUE"]]
             if sub.empty:
                 continue
-            cand = pd.DataFrame(
-                {
-                    "date": pd.to_datetime(sub["TIME_PERIOD"].astype(str) + "-01", errors="coerce"),
-                    "value": pd.to_numeric(sub["OBS_VALUE"], errors="coerce"),
-                }
-            )
-            cand = (
-                cand.dropna(subset=["date", "value"])
-                .drop_duplicates(subset=["date"], keep="last")
-                .sort_values("date")
-                .reset_index(drop=True)
+            cand = _normalize_macro_frame(
+                pd.DataFrame(
+                    {
+                        "date": pd.to_datetime(sub["TIME_PERIOD"].astype(str) + "-01", errors="coerce"),
+                        "value": pd.to_numeric(sub["OBS_VALUE"], errors="coerce"),
+                    }
+                )
             )
             if not cand.empty:
                 out[series_id] = cand
     except Exception as exc:
-        logger.debug("Optional OECD SDMX CLI fetch skipped (fail-open): %s", exc)
+        logger.warning("Optional OECD SDMX CLI fetch failed (fail-open): %s", exc)
     return out
 
 
@@ -509,73 +777,137 @@ def fetch_fred_macro_frames(
     series_ids: Iterable[str] = tuple(FRED_SERIES_LAG_DAYS.keys()),
     *,
     timeout_seconds: float = 15.0,
+    start_date: str = DEFAULT_MACRO_START_DATE,
+    session: Any = None,
+    persist_to_db: bool = False,
 ) -> dict[str, pd.DataFrame]:
-    """Fetch optional FRED macro series via official JSON API (with OECD SDMX CLI, CSV & disk fallback), fail-open."""
+    """Fetch macro series via OECD SDMX, official FRED JSON API, CSV fallback, DB & disk cache."""
     import requests
 
     api_key = _resolve_fred_api_key()
     headers = {"User-Agent": "CopperMind/1.0 (Commodity Research)"}
     series_list = list(series_ids)
+    start_period = str(start_date)[:7] if len(str(start_date)) >= 7 else "2010-01"
+    db_frames = (
+        load_macro_series_from_db(session, series_list, start_date=start_date)
+        if session is not None
+        else {}
+    )
     oecd_frames: dict[str, pd.DataFrame] = {}
     if any(sid in OECD_CLI_SERIES_MAP.values() for sid in series_list):
-        oecd_frames = fetch_oecd_cli_frames(timeout_seconds=timeout_seconds)
+        oecd_frames = fetch_oecd_cli_frames(
+            start_period=start_period,
+            timeout_seconds=timeout_seconds,
+        )
+
     frames: dict[str, pd.DataFrame] = {}
+    live_frames: dict[str, pd.DataFrame] = {}
+    live_sources: dict[str, str] = {}
 
     for series_id in series_list:
         df = pd.DataFrame()
+        src_used = ""
         oecd_cand = oecd_frames.get(series_id)
         if oecd_cand is not None and not oecd_cand.empty:
             df = oecd_cand
+            src_used = "oecd_sdmx"
         elif api_key:
             try:
-                resp = requests.get(
+                resp = _http_get_with_retry(
+                    requests,
                     "https://api.stlouisfed.org/fred/series/observations",
                     params={
                         "series_id": series_id,
                         "api_key": api_key,
                         "file_type": "json",
+                        "observation_start": start_date,
                     },
                     headers=headers,
                     timeout=timeout_seconds,
+                    max_attempts=2,
+                    backoff_seconds=0.6,
                 )
-                if resp.status_code == 200:
+                if resp is not None and resp.status_code == 200:
                     payload = resp.json()
                     obs = payload.get("observations") if isinstance(payload, dict) else None
                     if isinstance(obs, list) and obs:
-                        cand = pd.DataFrame(obs)[["date", "value"]].copy()
-                        cand["date"] = pd.to_datetime(cand["date"], errors="coerce")
-                        cand["value"] = pd.to_numeric(cand["value"], errors="coerce")
-                        cand = cand.dropna(subset=["date", "value"]).sort_values("date")
+                        cand = _normalize_macro_frame(pd.DataFrame(obs)[["date", "value"]])
                         if not cand.empty:
                             df = cand
+                            src_used = "fred_api"
+                else:
+                    logger.warning(
+                        "FRED JSON API returned HTTP %s for %s",
+                        getattr(resp, "status_code", "none"),
+                        series_id,
+                    )
             except Exception as exc:
-                logger.debug("Optional FRED JSON fetch failed for %s: %s", series_id, exc)
+                logger.warning("FRED JSON fetch failed for %s: %s", series_id, exc)
 
         if df.empty:
             try:
-                url = f"https://fred.stlouisfed.org/graph/fredgraph.csv?id={series_id}"
-                resp = requests.get(url, headers=headers, timeout=timeout_seconds)
-                if resp.status_code == 200 and resp.text:
+                url = f"https://fred.stlouisfed.org/graph/fredgraph.csv?id={series_id}&cosd={start_date}"
+                resp = _http_get_with_retry(
+                    requests,
+                    url,
+                    headers=headers,
+                    timeout=timeout_seconds,
+                    max_attempts=2,
+                    backoff_seconds=0.6,
+                )
+                if resp is not None and resp.status_code == 200 and resp.text:
                     cand = pd.read_csv(io.StringIO(resp.text))
                     if cand.shape[1] >= 2:
                         cand = cand.iloc[:, :2].copy()
                         cand.columns = ["date", "value"]
-                        cand["date"] = pd.to_datetime(cand["date"], errors="coerce")
-                        cand["value"] = pd.to_numeric(cand["value"], errors="coerce")
-                        cand = cand.dropna(subset=["date", "value"]).sort_values("date")
+                        cand = _normalize_macro_frame(cand)
                         if not cand.empty:
                             df = cand
+                            src_used = "fred_csv"
+                else:
+                    logger.warning(
+                        "FRED CSV fallback returned HTTP %s for %s",
+                        getattr(resp, "status_code", "none"),
+                        series_id,
+                    )
             except Exception as exc:
-                logger.debug("Optional FRED CSV fallback failed for %s: %s", series_id, exc)
+                logger.warning("FRED CSV fallback failed for %s: %s", series_id, exc)
 
         if not df.empty:
-            _save_fred_cache(series_id, df)
-            frames[series_id] = df
+            live_frames[series_id] = df
+            live_sources[series_id] = src_used
+            merged = _merge_macro_frames(db_frames.get(series_id), df)
+            _save_fred_cache(series_id, merged)
+            frames[series_id] = merged
         else:
-            cached = _load_fred_cache(series_id)
-            if not cached.empty:
-                logger.debug("Using cached FRED fallback for %s (%d rows)", series_id, len(cached))
-                frames[series_id] = cached
+            db_cand = db_frames.get(series_id)
+            if db_cand is not None and not db_cand.empty:
+                logger.warning(
+                    "Macro series %s fell back to DB (%d rows)",
+                    series_id,
+                    len(db_cand),
+                )
+                frames[series_id] = db_cand
+            else:
+                cached = _load_fred_cache(series_id)
+                if not cached.empty:
+                    logger.warning(
+                        "Macro series %s fell back to disk cache (%d rows)",
+                        series_id,
+                        len(cached),
+                    )
+                    frames[series_id] = cached
+                else:
+                    logger.warning("Macro series %s unavailable (no live/DB/cache data)", series_id)
+
+    if persist_to_db and session is not None and live_frames:
+        upsert_macro_series_to_db(
+            session,
+            live_frames,
+            sources=live_sources,
+            existing_frames=db_frames,
+            commit=True,
+        )
     return frames
 
 
@@ -798,7 +1130,8 @@ def build_long_term_feature_panel(
         features["dxy_sma26_ratio"] = _safe_sma_ratio(dxy, 26)
 
     fred_df = _align_fred_to_weekly(fred_frames, weekly.index)
-    fred_enabled = False
+    fred_core_loaded: set[str] = set()
+    oecd_cli_loaded: set[str] = set()
     if not fred_df.empty:
         if {"DGS10", "T10YIE"}.issubset(fred_df.columns):
             real_yield = fred_df["DGS10"] - fred_df["T10YIE"]
@@ -810,22 +1143,22 @@ def build_long_term_feature_panel(
                 be_mean52 = be.rolling(52, min_periods=26).mean()
                 be_std52 = be.rolling(52, min_periods=26).std().clip(lower=0.05)
                 features["breakeven_10y_z"] = (be - be_mean52) / be_std52
-                fred_enabled = True
+                fred_core_loaded.update(("DGS10", "T10YIE"))
         if "DTWEXBGS" in fred_df.columns:
             dtwex = fred_df["DTWEXBGS"].where(lambda s: s > 0.0)
             if dtwex.notna().sum() >= 52:
                 features["dtwex_ret26"] = _safe_log_ret(dtwex, 26)
-                fred_enabled = True
+                fred_core_loaded.add("DTWEXBGS")
         if "T10Y2Y" in fred_df.columns:
             t10y2y = fred_df["T10Y2Y"]
             if t10y2y.notna().sum() >= 52:
                 features["t10y2y"] = t10y2y
-                fred_enabled = True
+                fred_core_loaded.add("T10Y2Y")
         if "INDPRO" in fred_df.columns:
             indpro = fred_df["INDPRO"].where(lambda s: s > 0.0)
             if indpro.notna().sum() >= 78:
                 features["indpro_yoy"] = _safe_log_ret(indpro, 52)
-                fred_enabled = True
+                fred_core_loaded.add("INDPRO")
 
     if "^VIX" in weekly.columns:
         vix = pd.to_numeric(weekly["^VIX"], errors="coerce").where(lambda s: s > 0.0)
@@ -968,22 +1301,31 @@ def build_long_term_feature_panel(
             nfci = fred_df["NFCI"]
             if nfci.notna().sum() >= 52:
                 features["nfci_chg26w"] = nfci - nfci.shift(26)
-                fred_enabled = True
+                fred_core_loaded.add("NFCI")
         if "WALCL" in fred_df.columns:
             walcl = fred_df["WALCL"].where(lambda s: s > 0.0)
             if walcl.notna().sum() >= 78:
                 features["fed_liq_impulse"] = _safe_log_ret(walcl, 26) - _safe_log_ret(walcl, 26).shift(26)
-                fred_enabled = True
+                fred_core_loaded.add("WALCL")
         if "CHNLOLITONOSTSAM" in fred_df.columns:
             cn_cli = fred_df["CHNLOLITONOSTSAM"]
             if cn_cli.notna().sum() >= 52:
                 features["oecd_cn_cli_chg12w"] = cn_cli - cn_cli.shift(12)
-                fred_enabled = True
+                oecd_cli_loaded.add("CHNLOLITONOSTSAM")
         if "USALOLITONOSTSAM" in fred_df.columns:
             us_cli = fred_df["USALOLITONOSTSAM"]
             if us_cli.notna().sum() >= 52:
                 features["oecd_us_cli"] = us_cli
-                fred_enabled = True
+                oecd_cli_loaded.add("USALOLITONOSTSAM")
+
+    fred_enabled = bool(fred_core_loaded)
+    oecd_cli_enabled = bool(oecd_cli_loaded)
+    loaded_all_macro = fred_core_loaded | oecd_cli_loaded
+    missing_macro_series = [
+        sid
+        for sid in (*FRED_CORE_SERIES_IDS, *OECD_CLI_SERIES_IDS)
+        if sid not in loaded_all_macro
+    ]
 
     log_hg = np.log(hg)
     if "EWY" in weekly.columns:
@@ -1056,6 +1398,10 @@ def build_long_term_feature_panel(
         symbols_used=symbols_used,
         physical_data_enabled=physical_enabled,
         cot_positioning_enabled=cot_enabled,
+        oecd_cli_enabled=oecd_cli_enabled,
+        fred_series_loaded=len(fred_core_loaded),
+        fred_series_expected=len(FRED_CORE_SERIES_IDS),
+        missing_macro_series=missing_macro_series,
     )
 
 
@@ -1103,10 +1449,23 @@ def load_long_term_weekly_panel(
             f"No historical price data available for long-term outlook ({canonical_target})"
         )
 
-    fred_frames = fetch_fred_macro_frames() if allow_network else None
+    start_yr = max(2008, datetime.now(timezone.utc).year - int(lookback_years))
+    macro_start_date = f"{max(2008, min(2010, start_yr - 1))}-01-01"
+    fred_frames = (
+        fetch_fred_macro_frames(
+            start_date=macro_start_date,
+            session=session,
+            persist_to_db=bool(persist_physical_to_db),
+        )
+        if allow_network
+        else (
+            load_macro_series_from_db(session, start_date=macro_start_date)
+            if session is not None
+            else None
+        )
+    )
     lme_frame = None
     cot_frame = None
-    start_yr = max(2008, datetime.now(timezone.utc).year - int(lookback_years))
     if allow_network:
         try:
             from deep_learning.data.physical_feeds import (

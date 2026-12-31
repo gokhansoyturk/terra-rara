@@ -387,24 +387,42 @@ jobs:
                           "weekly_pi96_coverage",
                           "weekly_crps_skill",
                           "weekly_winkler_skill",
-                          "weekly_ccc",
-                          "weekly_real_hit_40",
-                          "weekly_tiny_false_hit_rate",
+                          "weekly_mz_beta",
+                          "weekly_pt_p",
+                          "weekly_cw_p",
                           "weekly_delta_cer_bps",
-                          "weekly_clark_west_p",
+                          "weekly_dv_capture_share",
+                          "weekly_dv_tiny_illusion_share",
+                          "weekly_dv_overshoot_share",
+                          "weekly_auc_cap",
+                          "weekly_fz0_loss_05",
                           "directional_accuracy",
                           "sharpe_ratio",
                           "mae_vs_naive_zero",
                           "variance_ratio",
                       )
                       summary_metrics = {k: tm.get(k) for k in metric_keys if k in tm}
-                      print("--- OOS Test Metrics ---")
-                      print(json.dumps(summary_metrics, indent=2))
+                      try:
+                          import sys
+                          sys.path.insert(0, "backend")
+                          from app.quality_gate import evaluate_quality_gate_v2
+                          gate_rep = evaluate_quality_gate_v2(tm)
+                          regime = (gate_rep.diagnostics or {}).get("weekly_shrinkage_regime")
+                          if regime is not None:
+                              summary_metrics["weekly_shrinkage_regime"] = regime
+                      except Exception:
+                          pass
+                      tac_metrics = meta.get("tactical_5d_test_metrics")
+                      summary_payload = {"pillar1_q50": summary_metrics}
+                      if isinstance(tac_metrics, dict) and tac_metrics:
+                          summary_payload["pillar2_tactical_5d_v8"] = tac_metrics
+                      print("--- OOS Test Metrics (Pillar-1 & Pillar-2) ---")
+                      print(json.dumps(summary_payload, indent=2))
                       summary_env = __import__("os").environ.get("GITHUB_STEP_SUMMARY", "").strip()
                       if summary_env:
                           with Path(summary_env).open("a", encoding="utf-8") as sf:
-                              sf.write("### 5D Chronos-2 + TFT Weekly Training Metrics\n\n```json\n")
-                              sf.write(json.dumps(summary_metrics, indent=2))
+                              sf.write("### 5D Chronos-2 + TFT Weekly Training Metrics (Two-Pillar)\n\n```json\n")
+                              sf.write(json.dumps(summary_payload, indent=2))
                               sf.write("\n```\n")
                   PY
                   ls -la /tmp/models/tft/ 2>/dev/null || echo "No model directory"

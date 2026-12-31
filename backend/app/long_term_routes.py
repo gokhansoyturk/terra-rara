@@ -62,6 +62,84 @@ def _as_iso_utc(dt: Any) -> Optional[str]:
     return dt.isoformat()
 
 
+def _extract_previous_horizon_state(
+    horizon_key: str,
+    current_horizon: dict[str, Any],
+    latest_as_of: Optional[str],
+    prior_rows: list[LongTermOutlookSnapshot],
+) -> Optional[dict[str, Any]]:
+    """Find the most informative prior snapshot anchor (preferring last stance transition)."""
+    curr_stance = str(current_horizon.get("stance") or "").upper()
+    curr_ref = current_horizon.get("reference_price")
+    fallback_candidate: Optional[dict[str, Any]] = None
+
+    for row in prior_rows:
+        if not isinstance(row.payload_json, dict):
+            continue
+        horizons_map = row.payload_json.get("horizons")
+        if not isinstance(horizons_map, dict):
+            continue
+        prev_h = horizons_map.get(horizon_key)
+        if not isinstance(prev_h, dict):
+            continue
+
+        prev_ref = prev_h.get("reference_price")
+        prev_stance = str(prev_h.get("stance") or "").upper()
+        if not isinstance(prev_ref, (int, float)) or prev_ref <= 0:
+            continue
+        if prev_stance not in {"BULLISH", "NEUTRAL", "BEARISH"}:
+            continue
+
+        prev_as_of = row.as_of_date or row.payload_json.get("as_of_date")
+        price_moved = isinstance(curr_ref, (int, float)) and abs(float(prev_ref) - float(curr_ref)) >= 0.01
+        date_changed = bool(prev_as_of and latest_as_of and prev_as_of != latest_as_of)
+        stance_changed = bool(curr_stance and prev_stance != curr_stance)
+        if not (date_changed or price_moved or stance_changed):
+            continue
+
+        prev_q50 = prev_h.get("target_price_q50")
+        candidate = {
+            "as_of_date": prev_as_of,
+            "reference_price": float(prev_ref),
+            "target_price_q50": float(prev_q50) if isinstance(prev_q50, (int, float)) and prev_q50 > 0 else None,
+            "stance": prev_stance,
+            "institutional_rating": prev_h.get("institutional_rating"),
+            "signal_active": prev_h.get("signal_active"),
+        }
+        if stance_changed:
+            return candidate
+        if fallback_candidate is None:
+            fallback_candidate = candidate
+
+    return fallback_candidate
+
+
+def _attach_previous_horizon_states(
+    payload: dict[str, Any],
+    latest_as_of: Optional[str],
+    prior_rows: list[LongTermOutlookSnapshot],
+) -> None:
+    """Shallow-copy horizons and attach fail-open `previous` transition metadata."""
+    raw_horizons = payload.get("horizons")
+    if not isinstance(raw_horizons, dict) or not prior_rows:
+        return
+    enriched: dict[str, Any] = {}
+    for h_key, h_val in raw_horizons.items():
+        if not isinstance(h_val, dict):
+            enriched[h_key] = h_val
+            continue
+        h_copy = dict(h_val)
+        if h_copy.get("previous") is None:
+            try:
+                prev_state = _extract_previous_horizon_state(h_key, h_copy, latest_as_of, prior_rows)
+                if prev_state is not None:
+                    h_copy["previous"] = prev_state
+            except Exception:
+                pass
+        enriched[h_key] = h_copy
+    payload["horizons"] = enriched
+
+
 @long_term_router.get(
     "/api/outlook/long-term/{symbol}",
     response_model=LongTermOutlookResponse,
@@ -77,15 +155,17 @@ def get_long_term_outlook(symbol: str = "HG=F") -> LongTermOutlookResponse:
     canonical_symbol = canonicalize_instrument_symbol(symbol)
     try:
         with _open_session() as session:
-            latest = (
+            recent_rows = (
                 session.query(LongTermOutlookSnapshot)
                 .filter(LongTermOutlookSnapshot.symbol == canonical_symbol)
                 .order_by(
                     LongTermOutlookSnapshot.generated_at.desc(),
                     LongTermOutlookSnapshot.id.desc(),
                 )
-                .first()
+                .limit(25)
+                .all()
             )
+            latest = recent_rows[0] if recent_rows else None
             if latest is None or not isinstance(latest.payload_json, dict):
                 return _unavailable_response(canonical_symbol)
 
@@ -96,6 +176,7 @@ def get_long_term_outlook(symbol: str = "HG=F") -> LongTermOutlookResponse:
             payload.setdefault("as_of_date", latest.as_of_date)
             payload.setdefault("model_version", latest.model_version)
             payload.setdefault("generated_at", _as_iso_utc(latest.generated_at))
+            _attach_previous_horizon_states(payload, latest.as_of_date, recent_rows[1:])
             if isinstance(latest.validation_json, dict) and latest.validation_json:
                 payload["validation"] = latest.validation_json
             elif "validation" not in payload or not isinstance(payload.get("validation"), dict):

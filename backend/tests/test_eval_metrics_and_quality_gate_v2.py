@@ -525,3 +525,55 @@ def test_lt_quality_gate_theorem1_rational_bayes_vs_excess_shrinkage():
     rep_w = evaluate_quality_gate_v2({**BASE_WEEKLY_METRICS, **wm})
     assert rep_w.diagnostics["weekly_shrinkage_regime"] is not None
 
+
+def test_tft_quality_gate_cli_prints_anti_tiny_and_tactical_pillar2(tmp_path, monkeypatch, capsys):
+    import importlib
+    import json
+    from scripts import tft_quality_gate
+
+    meta_file = tmp_path / "tft_metadata.json"
+    meta_payload = {
+        "test_metrics": {
+            **BASE_WEEKLY_METRICS,
+            "weekly_dv_capture_share": 0.0857,
+            "weekly_dv_tiny_illusion_share": 0.9143,
+            "weekly_dv_overshoot_share": 0.0,
+            "weekly_auc_cap": 0.0456,
+            "weekly_fz0_loss_05": -2.1373,
+            "weekly_mz_beta": 0.1743,
+            "weekly_cw_p": 0.4156,
+            "weekly_pt_p": 0.2719,
+            "weekly_sign_correlation": 0.035,
+            "weekly_dispersion_ratio": 0.2005,
+        }
+    }
+    meta_file.write_text(json.dumps(meta_payload), encoding="utf-8")
+    monkeypatch.setenv("TFT_METADATA_PATH", str(meta_file))
+    importlib.reload(tft_quality_gate)
+    rc = tft_quality_gate.main()
+    out_legacy = capsys.readouterr().out
+    assert rc == 0
+    assert "Pillar-1 anti-tiny diagnostics:" in out_legacy
+    assert "DVCapSh=0.0857" in out_legacy
+    assert "Tactical 5D v8 (Pillar-2 Actionable):" not in out_legacy
+
+    meta_payload["tactical_5d_test_metrics"] = {
+        "sample_count": 115,
+        "active_count": 40,
+        "active_coverage": 0.3478,
+        "active_da": 0.575,
+        "brier_score": 0.65123,
+        "log_loss": 1.07891,
+        "dv_capture_share": 0.531,
+        "dv_tiny_illusion_share": 0.452,
+        "dv_overshoot_share": 0.017,
+        "auc_cap": 0.312,
+    }
+    meta_file.write_text(json.dumps(meta_payload), encoding="utf-8")
+    rc2 = tft_quality_gate.main()
+    out_p2 = capsys.readouterr().out
+    assert rc2 == 0
+    assert "Tactical 5D v8 (Pillar-2 Actionable):" in out_p2
+    assert "ActiveCov=0.3478" in out_p2
+    assert "DVCapSh=0.5310" in out_p2
+

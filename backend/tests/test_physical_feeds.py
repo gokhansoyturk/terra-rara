@@ -526,4 +526,153 @@ def test_fetch_fred_macro_frames_falls_back_to_fred_when_oecd_fails(monkeypatch)
     assert frames["USALOLITONOSTSAM"]["value"].iloc[-1] == pytest.approx(99.85)
 
 
+def test_macro_series_db_roundtrip_delta_upsert_and_savepoint_isolation():
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from sqlalchemy.pool import StaticPool
+
+    from app.db import Base
+    from app.models import MacroSeriesData
+    from long_term.features import load_macro_series_from_db, upsert_macro_series_to_db
+
+    engine = create_engine(
+        "sqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    Base.metadata.create_all(bind=engine)
+    Session = sessionmaker(bind=engine)
+    try:
+        df_v1 = pd.DataFrame(
+            {
+                "date": pd.to_datetime(["2026-10-01", "2026-10-02"]),
+                "value": [4.15, 4.20],
+            }
+        )
+        with Session() as s:
+            inserted = upsert_macro_series_to_db(
+                s,
+                {"DGS10": df_v1},
+                sources={"DGS10": "fred_api"},
+                commit=True,
+            )
+            assert inserted == 2
+            loaded = load_macro_series_from_db(s, ("DGS10",))
+            assert list(loaded["DGS10"]["value"]) == pytest.approx([4.15, 4.20])
+
+            # Identical rows should produce zero delta updates
+            affected_noop = upsert_macro_series_to_db(
+                s,
+                {"DGS10": df_v1},
+                sources={"DGS10": "fred_api"},
+                existing_frames=loaded,
+                commit=True,
+            )
+            assert affected_noop == 0
+
+            # Savepoint isolation on commit=False failure preserves outer session state
+            orig_exec = s.execute
+
+            def failing_exec(stmt, *args, **kwargs):
+                if "macro_series_data" in str(stmt).lower() and "insert" in str(stmt).lower():
+                    raise RuntimeError("simulated macro upsert failure")
+                return orig_exec(stmt, *args, **kwargs)
+
+            s.execute = failing_exec  # type: ignore[method-assign]
+            bad_df = pd.DataFrame({"date": pd.to_datetime(["2026-10-03"]), "value": [4.30]})
+            assert upsert_macro_series_to_db(s, {"DGS10": bad_df}, commit=False) == 0
+            s.execute = orig_exec  # type: ignore[method-assign]
+            s.commit()
+
+        with Session() as s_chk:
+            assert s_chk.query(MacroSeriesData).count() == 2
+            # Revision updates only changed row
+            df_v2 = pd.DataFrame(
+                {
+                    "date": pd.to_datetime(["2026-10-01", "2026-10-02", "2026-10-03"]),
+                    "value": [4.15, 4.22, 4.30],
+                }
+            )
+            ex = load_macro_series_from_db(s_chk, ("DGS10",))
+            updated = upsert_macro_series_to_db(
+                s_chk, {"DGS10": df_v2}, sources={"DGS10": "fred_api"}, existing_frames=ex, commit=True
+            )
+            assert updated == 2
+            final = load_macro_series_from_db(s_chk, ("DGS10",))["DGS10"]
+            assert list(final["value"]) == pytest.approx([4.15, 4.22, 4.30])
+    finally:
+        engine.dispose()
+
+
+def test_fetch_fred_macro_frames_uses_start_date_retry_and_db_fallback(monkeypatch):
+    import requests
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from sqlalchemy.pool import StaticPool
+
+    from app.db import Base
+    from long_term.features import fetch_fred_macro_frames, upsert_macro_series_to_db
+
+    engine = create_engine(
+        "sqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    Base.metadata.create_all(bind=engine)
+    Session = sessionmaker(bind=engine)
+    try:
+        with Session() as s:
+            upsert_macro_series_to_db(
+                s,
+                {
+                    "T10Y2Y": pd.DataFrame(
+                        {
+                            "date": pd.to_datetime(["2025-01-02", "2025-01-03"]),
+                            "value": [0.25, 0.28],
+                        }
+                    )
+                },
+                sources={"T10Y2Y": "fred_api"},
+                commit=True,
+            )
+
+            seen: list[tuple[str, dict]] = []
+            dgs_attempts = {"n": 0}
+            monkeypatch.setenv("FRED_API_KEY", "test-key")
+
+            def fake_get(url, params=None, **_kw):
+                p = dict(params or {})
+                seen.append((url, p))
+                if p.get("series_id") == "DGS10":
+                    dgs_attempts["n"] += 1
+                    if dgs_attempts["n"] == 1:
+                        raise requests.Timeout("transient timeout")
+                    return SimpleNamespace(
+                        status_code=200,
+                        json=lambda: {
+                            "observations": [{"date": "2025-01-02", "value": "4.55"}]
+                        },
+                    )
+                if "fredgraph.csv" in url and "id=DGS10" in url:
+                    raise AssertionError("Should succeed on JSON retry")
+                return SimpleNamespace(status_code=503, text="")
+
+            monkeypatch.setattr(requests, "get", fake_get)
+            monkeypatch.setattr("long_term.features.time.sleep", lambda _s: None)
+            frames = fetch_fred_macro_frames(
+                ("DGS10", "T10Y2Y"),
+                start_date="2010-01-01",
+                session=s,
+                persist_to_db=False,
+            )
+            assert dgs_attempts["n"] == 2
+            assert any(p.get("observation_start") == "2010-01-01" for _, p in seen)
+            assert any("cosd=2010-01-01" in u for u, _ in seen)
+            assert frames["DGS10"]["value"].iloc[-1] == pytest.approx(4.55)
+            # T10Y2Y falls back cleanly to durable DB row
+            assert frames["T10Y2Y"]["value"].iloc[-1] == pytest.approx(0.28)
+    finally:
+        engine.dispose()
+
+
 

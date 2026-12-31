@@ -652,6 +652,27 @@ class LMEWarehouseData(Base):
         return f"<LMEWarehouseData(date={self.date}, stock={self.total_stock_tonnes})>"
 
 
+class MacroSeriesData(Base):
+    """Durable store for FRED and OECD SDMX macro series (delta-upserted by worker)."""
+
+    __tablename__ = "macro_series_data"
+
+    id = Column(BIGINT_PK_TYPE, primary_key=True, autoincrement=True)
+    series_id = Column(String(40), nullable=False, index=True)
+    date = Column(DateTime(timezone=True), nullable=False, index=True)
+    value = Column(Float, nullable=False)
+    source = Column(String(32), nullable=False, default="fred")
+    fetched_at = Column(DateTime(timezone=True), nullable=False, default=_utcnow)
+
+    __table_args__ = (
+        UniqueConstraint("series_id", "date", name="uq_macro_series_date"),
+        Index("ix_macro_series_date", "series_id", "date"),
+    )
+
+    def __repr__(self):
+        return f"<MacroSeriesData(series_id={self.series_id}, date={self.date}, value={self.value})>"
+
+
 class TFTModelMetadata(Base):
     """
     Persisted TFT-ASRO model metadata (parallel to XGBoost ModelMetadata).

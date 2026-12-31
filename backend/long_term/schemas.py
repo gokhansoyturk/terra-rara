@@ -94,6 +94,17 @@ class LongTermEnsembleComponents(BaseModel):
     dispersion_scale: Optional[float] = Field(None, ge=0.5, le=2.5)
 
 
+class LongTermHorizonPreviousState(BaseModel):
+    """Prior distinct snapshot anchor for visualizing spot-vs-target transitions."""
+
+    as_of_date: Optional[str] = None
+    reference_price: float
+    target_price_q50: Optional[float] = None
+    stance: StanceType
+    institutional_rating: Optional[InstitutionalRatingType] = None
+    signal_active: Optional[bool] = None
+
+
 class LongTermHorizonForecast(BaseModel):
     """Calibrated point, quantile, and regime forecast for one long-term horizon."""
 
@@ -141,6 +152,7 @@ class LongTermHorizonForecast(BaseModel):
     scenario_target_price: Optional[float] = None
     invalidation_return: Optional[float] = None
     invalidation_price: Optional[float] = None
+    previous: Optional[LongTermHorizonPreviousState] = None
     components: LongTermEnsembleComponents
     key_drivers: list[LongTermDriverItem] = Field(default_factory=list)
 
@@ -237,6 +249,10 @@ class LongTermDataWindow(BaseModel):
     weekly_bars: int = 0
     years_covered: float = 0.0
     fred_macro_enabled: bool = False
+    oecd_cli_enabled: bool = False
+    fred_series_loaded: int = 0
+    fred_series_expected: int = 7
+    missing_macro_series: list[str] = Field(default_factory=list)
     physical_data_enabled: bool = False
     cot_positioning_enabled: bool = False
     symbols_used: list[str] = Field(default_factory=list)

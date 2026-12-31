@@ -58,7 +58,23 @@ function stanceTone(stance: LongTermStance | string | null | undefined): {
 
 function positionOnRange(value: number, low: number, high: number): number {
   if (!finite(value) || !finite(low) || !finite(high) || high <= low) return 50;
-  return Math.max(2, Math.min(98, ((value - low) / (high - low)) * 100));
+  return Math.max(3, Math.min(97, ((value - low) / (high - low)) * 100));
+}
+
+function pinEdgeClass(pct: number): string {
+  if (pct < 18) return 'is-align-start';
+  if (pct > 82) return 'is-align-end';
+  return '';
+}
+
+function shortStanceLabel(
+  stance: LongTermStance | string | null | undefined,
+  t: (k: TranslationKey) => string,
+): string {
+  const norm = stance?.toUpperCase();
+  if (norm === 'BULLISH' || norm === 'OVERWEIGHT' || norm === 'STRONG_OVERWEIGHT') return t('lt.bullShort');
+  if (norm === 'BEARISH' || norm === 'UNDERWEIGHT' || norm === 'STRONG_UNDERWEIGHT') return t('lt.bearShort');
+  return t('lt.neuShort');
 }
 
 function horizonTabLabel(
@@ -247,13 +263,6 @@ export function LongTermOutlookPanel({
   const neuPct = probSum > 0 ? activeForecast.prob_neutral * normScale : 33.3;
   const bearPct = probSum > 0 ? activeForecast.prob_bearish * normScale : 33.3;
 
-  const q50Pct = positionOnRange(activeForecast.target_price_q50, activeForecast.price_q25, activeForecast.price_q75);
-  const refTickPct =
-    activeForecast.reference_price >= activeForecast.price_q25 &&
-    activeForecast.reference_price <= activeForecast.price_q75
-      ? positionOnRange(activeForecast.reference_price, activeForecast.price_q25, activeForecast.price_q75)
-      : null;
-
   const isRegimeMode =
     activeForecast.display_mode === 'regime_valuation' ||
     (activeForecast.display_mode == null &&
@@ -277,6 +286,7 @@ export function LongTermOutlookPanel({
   const isBearish = activeForecast.stance === 'BEARISH';
   const isBullish = activeForecast.stance === 'BULLISH';
   const isActiveSignal = (activeForecast.signal_active ?? (isBullish || isBearish)) && (isBullish || isBearish);
+  const ladderMode: 'bull' | 'bear' | 'hold' = isActiveSignal ? (isBullish ? 'bull' : 'bear') : 'hold';
   const hasScenarioZone =
     isActiveSignal &&
     finite(activeForecast.scenario_mid_price) &&
@@ -311,6 +321,68 @@ export function LongTermOutlookPanel({
         ? activeForecast.price_q75
         : null;
   const zoneToneClass = isBullish ? 'cm-tone-good' : 'cm-tone-bad';
+
+  const prevState = activeForecast.previous ?? null;
+  const hasPrevAnchor =
+    prevState != null &&
+    finite(prevState.reference_price) &&
+    prevState.reference_price > 0;
+  const prevSpotDelta = hasPrevAnchor
+    ? Math.abs(prevState!.reference_price - activeForecast.reference_price)
+    : 0;
+  const prevStanceChanged =
+    hasPrevAnchor && prevState!.stance.toUpperCase() !== activeForecast.stance.toUpperCase();
+  const showTransitionChip = hasPrevAnchor && (prevStanceChanged || prevSpotDelta >= 0.02);
+  const showGhostTrail = hasPrevAnchor && prevSpotDelta >= 0.02;
+
+  // 3-Zone Price-vs-Fair-Value Ladder geometry (strictly derived from published quantiles & spot)
+  const q25 = activeForecast.price_q25;
+  const q50 = activeForecast.target_price_q50;
+  const q75 = activeForecast.price_q75;
+  const spotPx = activeForecast.reference_price;
+  const domainPoints = [q25, q50, q75, spotPx, ...(showGhostTrail ? [prevState!.reference_price] : [])].filter(finite);
+  const rawMin = domainPoints.length ? Math.min(...domainPoints) : spotPx * 0.9;
+  const rawMax = domainPoints.length ? Math.max(...domainPoints) : spotPx * 1.1;
+  const rawSpan = Math.max(rawMax - rawMin, Math.max(spotPx, 1) * 0.04);
+  const scaleMin = rawMin - rawSpan * 0.1;
+  const scaleMax = rawMax + rawSpan * 0.1;
+  const scaleSpan = Math.max(scaleMax - scaleMin, 1e-4);
+
+  const sigmaH =
+    finite(comp.horizon_vol) && comp.horizon_vol > 0
+      ? comp.horizon_vol
+      : Math.max(activeForecast.regime_threshold_pct / 50, 0.04);
+  const baseHalf = q50 * Math.max(0.012, Math.min(0.28 * sigmaH, 0.055));
+  let balLow = Math.max(q25, q50 - baseHalf);
+  let balHigh = Math.min(q75, q50 + baseHalf);
+  const minVisualGap = scaleSpan * 0.05;
+  if (isBullish && spotPx < q50) {
+    balLow = Math.min(q50 - Math.min(minVisualGap, (q50 - spotPx) * 0.35), Math.max(balLow, spotPx + (q50 - spotPx) * 0.35));
+  } else if (isBearish && spotPx > q50) {
+    balHigh = Math.max(q50 + Math.min(minVisualGap, (spotPx - q50) * 0.35), Math.min(balHigh, spotPx - (spotPx - q50) * 0.35));
+  } else if (!isActiveSignal) {
+    const pad = scaleSpan * 0.045;
+    balLow = Math.min(balLow, spotPx - pad);
+    balHigh = Math.max(balHigh, spotPx + pad);
+  }
+  const zoneBuyEndPct = Math.max(14, Math.min(62, positionOnRange(balLow, scaleMin, scaleMax)));
+  const zoneBalEndPct = Math.max(zoneBuyEndPct + 20, Math.min(86, positionOnRange(balHigh, scaleMin, scaleMax)));
+  const buyWidthPct = zoneBuyEndPct;
+  const balWidthPct = zoneBalEndPct - zoneBuyEndPct;
+  const sellWidthPct = Math.max(10, 100 - zoneBalEndPct);
+
+  const spotPinPct = positionOnRange(spotPx, scaleMin, scaleMax);
+  const targetPinPct = positionOnRange(q50, scaleMin, scaleMax);
+  const ghostPinPct = showGhostTrail ? positionOnRange(prevState!.reference_price, scaleMin, scaleMax) : null;
+  const bridgeLeftPct = Math.min(spotPinPct, targetPinPct);
+  const bridgeWidthPct = Math.abs(targetPinPct - spotPinPct);
+  const showGhostLabel = ghostPinPct !== null && Math.abs(ghostPinPct - targetPinPct) >= 22;
+
+  const statusPillLabel = isActiveSignal
+    ? isBullish
+      ? `▲ ${t('lt.bullSetup')}`
+      : `▼ ${t('lt.bearSetup')}`
+    : `■ ${t('lt.inBalanceHold')}`;
 
   const pillarsWithMetrics = orderedPillars.filter((pillar) => pillar.metrics && pillar.metrics.length > 0);
   const hasRightTables = pillarsWithMetrics.length > 0 || activeForecast.key_drivers.length > 0;
@@ -380,57 +452,99 @@ export function LongTermOutlookPanel({
             )}
           </div>
 
-          {isRegimeMode ? (
-            <div className="cm-macro-headline-row">
-              <span className={clsx('cm-lt-headline cm-display-serif', stance.textClass)} data-testid="lt-valuation-regime">
-                {valuationLabel}
-              </span>
-              {isActiveSignal ? (
-                <span className={clsx('cm-macro-zone-sub cm-tabular', zoneToneClass)} data-testid="lt-scenario-zone">
-                  {formatPrice(zoneStartPrice)} – {formatPrice(zoneEndPrice)} ({formatSignedDecimalReturn(zoneStartRet)} {t('common.to')}{' '}
-                  {formatSignedDecimalReturn(zoneEndRet)})
-                </span>
-              ) : (
-                <span className="cm-macro-zone-sub cm-tabular" data-testid="lt-hold-zone">
-                  {t('lt.holdZone')} {formatPrice(activeForecast.price_q25)} – {formatPrice(activeForecast.price_q75)}
-                </span>
-              )}
-            </div>
-          ) : isActiveSignal ? (
-            <div className="cm-macro-headline-row" data-testid="lt-scenario-zone">
-              <span className={clsx('cm-lt-headline cm-tabular', zoneToneClass)}>
-                {formatPrice(zoneStartPrice)} – {formatPrice(zoneEndPrice)}
-              </span>
-              <span className={clsx('cm-macro-zone-sub cm-tabular', zoneToneClass)}>
-                {formatSignedDecimalReturn(zoneStartRet)} {t('common.to')} {formatSignedDecimalReturn(zoneEndRet)}
-              </span>
-            </div>
-          ) : (
-            <div className="cm-macro-headline-row" data-testid="lt-hold-zone">
-              <span className="cm-lt-headline cm-display-serif">{t('lt.holdZone')}</span>
-              <span className="cm-macro-zone-sub cm-tabular">
-                {formatPrice(activeForecast.price_q25)} – {formatPrice(activeForecast.price_q75)}
-              </span>
-            </div>
-          )}
-
-          <div className="cm-lt-subline cm-tabular">
-            <span>
-              {t('lt.median')}{' '}
-              <strong className={moveToneClass} data-testid="lt-target-price">
-                {formatPrice(activeForecast.target_price_q50)}
-              </strong>{' '}
-              (<span className={moveToneClass} data-testid="lt-expected-move">
-                {formatSignedPct(activeForecast.expected_return_pct)}
-              </span>)
+          <div className="cm-lt-status-row">
+            <span className={clsx('cm-lt-status-pill', `cm-lt-status-pill--${ladderMode}`)}>
+              {statusPillLabel}
             </span>
-            <span>· Spot {formatPrice(activeForecast.reference_price)}</span>
-            {isActiveSignal && invPrice != null ? (
-              <span>· {t('lt.invalidation')} {formatPrice(invPrice)}</span>
-            ) : (
-              <span>· {t('lt.noClearEdge')}</span>
+            {showTransitionChip && prevState && (
+              <span className="cm-lt-transition-chip cm-tabular" data-testid="lt-transition-chip">
+                {shortStanceLabel(prevState.stance, t)} ({formatPrice(prevState.reference_price)}) →{' '}
+                {shortStanceLabel(activeForecast.stance, t)} ({formatPrice(activeForecast.reference_price)})
+              </span>
             )}
           </div>
+
+          {isRegimeMode ? (
+            <>
+              <div className="cm-macro-headline-row">
+                <span className={clsx('cm-lt-headline cm-display-serif', stance.textClass)} data-testid="lt-valuation-regime">
+                  {valuationLabel}
+                </span>
+                {isActiveSignal ? (
+                  <span className={clsx('cm-macro-zone-sub cm-tabular', zoneToneClass)} data-testid="lt-scenario-zone">
+                    {formatPrice(zoneStartPrice)} – {formatPrice(zoneEndPrice)} ({formatSignedDecimalReturn(zoneStartRet)} {t('common.to')}{' '}
+                    {formatSignedDecimalReturn(zoneEndRet)})
+                  </span>
+                ) : (
+                  <span className="cm-macro-zone-sub cm-tabular" data-testid="lt-hold-zone">
+                    {t('lt.holdZone')} {formatPrice(activeForecast.price_q25)} – {formatPrice(activeForecast.price_q75)}
+                  </span>
+                )}
+              </div>
+              <div className="cm-lt-subline cm-tabular">
+                <span>
+                  {t('lt.modelMedian')}{' '}
+                  <strong className={moveToneClass} data-testid="lt-target-price">
+                    {formatPrice(activeForecast.target_price_q50)}
+                  </strong>{' '}
+                  (<span className={moveToneClass} data-testid="lt-expected-move">
+                    {formatSignedPct(activeForecast.expected_return_pct)}
+                  </span>)
+                </span>
+                <span>· {t('lt.spotPin')} {formatPrice(activeForecast.reference_price)}</span>
+                {isActiveSignal && invPrice != null ? (
+                  <span>· {t('lt.invalidation')} {formatPrice(invPrice)}</span>
+                ) : (
+                  <span>· {t('lt.noClearEdge')}</span>
+                )}
+              </div>
+            </>
+          ) : isActiveSignal ? (
+            <>
+              <div className="cm-macro-headline-row" data-testid="lt-scenario-zone">
+                <span className={clsx('cm-lt-headline cm-tabular', zoneToneClass)}>
+                  {formatPrice(zoneStartPrice)} – {formatPrice(zoneEndPrice)}
+                </span>
+                <span className={clsx('cm-macro-zone-sub cm-tabular', zoneToneClass)}>
+                  {formatSignedDecimalReturn(zoneStartRet)} {t('common.to')} {formatSignedDecimalReturn(zoneEndRet)}
+                </span>
+              </div>
+              <div className="cm-lt-subline cm-tabular">
+                <span>
+                  {t('lt.modelMedian')}{' '}
+                  <strong className={moveToneClass} data-testid="lt-target-price">
+                    {formatPrice(activeForecast.target_price_q50)}
+                  </strong>{' '}
+                  (<span className={moveToneClass} data-testid="lt-expected-move">
+                    {formatSignedPct(activeForecast.expected_return_pct)}
+                  </span>)
+                </span>
+                <span>· {t('lt.spotPin')} {formatPrice(activeForecast.reference_price)}</span>
+                {invPrice != null && <span>· {t('lt.invalidation')} {formatPrice(invPrice)}</span>}
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="cm-macro-headline-row">
+                <span className="cm-lt-median-prefix">{t('lt.modelMedian')}</span>
+                <span className={clsx('cm-lt-headline cm-tabular', moveToneClass)} data-testid="lt-target-price">
+                  {formatPrice(activeForecast.target_price_q50)}
+                </span>
+                <span className={clsx('cm-macro-zone-sub cm-tabular', moveToneClass)}>
+                  {t('lt.remainingGap')}{' '}
+                  <span data-testid="lt-expected-move">{formatSignedPct(activeForecast.expected_return_pct)}</span>
+                </span>
+              </div>
+              <div className="cm-lt-hold-pill cm-tabular" data-testid="lt-hold-zone">
+                <span>{t('lt.holdZone')}</span>
+                <strong>{formatPrice(activeForecast.price_q25)} – {formatPrice(activeForecast.price_q75)}</strong>
+              </div>
+              <div className="cm-lt-subline cm-tabular">
+                <span>{t('lt.spotPin')} {formatPrice(activeForecast.reference_price)}</span>
+                <span>· {t('lt.noClearEdge')}</span>
+              </div>
+            </>
+          )}
         </div>
 
         <div className="cm-macro-summary__range">
@@ -441,29 +555,108 @@ export function LongTermOutlookPanel({
               {t('lt.range80')}: {formatPrice(activeForecast.price_q10)} – {formatPrice(activeForecast.price_q90)}
             </span>
           </div>
-          <div className="cm-quantile-spectrum">
-            <div className="cm-quantile-bound">
-              <small>{isBearish ? t('lt.bearTarget') : isBullish ? t('lt.invUpper') : t('lt.coreLow')}</small>
-              <span className="cm-tabular cm-tone-bad">{formatPrice(activeForecast.price_q25)}</span>
-              <small className="cm-tabular">{formatSignedDecimalReturn(activeForecast.return_q25)}</small>
-            </div>
-            <div className="cm-quantile-bar-wrap" aria-hidden="true">
-              <div className="cm-quantile-bar-track">
-                <div className="cm-quantile-bar-fill opacity-75" />
-                {refTickPct !== null && (
-                  <span
-                    className="cm-quantile-zero-tick"
-                    style={{ left: `${refTickPct}%` }}
-                    title={t('lt.referenceTitle', { price: formatPrice(activeForecast.reference_price) })}
+
+          <div
+            className="cm-lt-ladder"
+            data-testid="lt-price-ladder"
+            role="img"
+            aria-label={t('lt.ladderAria', {
+              horizon: horizonTabLabel(activeHorizonKey, activeForecast, readyLocale, t),
+              target: formatPrice(q50),
+              spot: formatPrice(spotPx),
+            })}
+          >
+            <div className="cm-lt-ladder__track" aria-hidden="true">
+              <div className="cm-lt-ladder__zones">
+                <div className="cm-lt-ladder__zone cm-lt-ladder__zone--buy" style={{ width: `${buyWidthPct.toFixed(1)}%` }}>
+                  {buyWidthPct >= 22 ? t('lt.zoneBuy') : null}
+                </div>
+                <div className="cm-lt-ladder__zone cm-lt-ladder__zone--balance" style={{ width: `${balWidthPct.toFixed(1)}%` }}>
+                  {balWidthPct >= 22 ? t('lt.zoneBalance') : null}
+                </div>
+                <div className="cm-lt-ladder__zone cm-lt-ladder__zone--sell" style={{ width: `${sellWidthPct.toFixed(1)}%` }}>
+                  {sellWidthPct >= 22 ? t('lt.zoneOverextended') : null}
+                </div>
+              </div>
+
+              {ghostPinPct !== null && prevState && (
+                <>
+                  <div
+                    className="cm-lt-ladder__ghost-trail"
+                    style={{
+                      left: `${Math.min(ghostPinPct, spotPinPct).toFixed(2)}%`,
+                      width: `${Math.abs(spotPinPct - ghostPinPct).toFixed(2)}%`,
+                    }}
                   />
-                )}
-                <span className="cm-quantile-median-dot" style={{ left: `${q50Pct}%` }} />
+                  <div
+                    className="cm-lt-ladder__pin cm-lt-ladder__pin--ghost"
+                    style={{ left: `${ghostPinPct.toFixed(2)}%` }}
+                    data-testid="lt-ghost-pin"
+                    title={`${t('lt.prevPin')} ${formatPrice(prevState.reference_price)}`}
+                  >
+                    <div className="cm-lt-ladder__ghost-dot" />
+                    {showGhostLabel && (
+                      <span className={clsx('cm-lt-ladder__pin-label cm-lt-ladder__pin-label--ghost cm-tabular', pinEdgeClass(ghostPinPct))}>
+                        {t('lt.prevPin')} {formatPrice(prevState.reference_price)}
+                      </span>
+                    )}
+                  </div>
+                </>
+              )}
+
+              {bridgeWidthPct >= 1 && (
+                <div
+                  className={clsx('cm-lt-ladder__bridge', `cm-lt-ladder__bridge--${ladderMode}`)}
+                  style={{
+                    left: `${bridgeLeftPct.toFixed(2)}%`,
+                    width: `${bridgeWidthPct.toFixed(2)}%`,
+                  }}
+                />
+              )}
+
+              <div
+                className="cm-lt-ladder__pin cm-lt-ladder__pin--target"
+                style={{ left: `${targetPinPct.toFixed(2)}%` }}
+              >
+                <div className="cm-lt-ladder__target-diamond" />
+                <span className={clsx('cm-lt-ladder__pin-label cm-lt-ladder__pin-label--target cm-tabular', pinEdgeClass(targetPinPct))}>
+                  {t('lt.targetPin')} {formatPrice(q50)}
+                </span>
+              </div>
+
+              <div
+                className="cm-lt-ladder__pin cm-lt-ladder__pin--spot"
+                style={{ left: `${spotPinPct.toFixed(2)}%` }}
+                title={t('lt.referenceTitle', { price: formatPrice(spotPx) })}
+              >
+                <div className={clsx('cm-lt-ladder__spot-dot', `cm-lt-ladder__spot-dot--${ladderMode}`)} />
+                <span
+                  className={clsx(
+                    'cm-lt-ladder__pin-label cm-lt-ladder__pin-label--spot cm-tabular',
+                    `is-${ladderMode}`,
+                    pinEdgeClass(spotPinPct),
+                  )}
+                >
+                  {t('lt.spotPin')} {formatPrice(spotPx)}
+                </span>
               </div>
             </div>
-            <div className="cm-quantile-bound cm-quantile-bound--high">
+          </div>
+
+          <div className="cm-lt-ladder__anchors cm-tabular">
+            <div className="cm-lt-ladder__anchor">
+              <small>{isBearish ? t('lt.bearTarget') : isBullish ? t('lt.invUpper') : t('lt.coreLow')}</small>
+              <strong className="cm-tone-bad">{formatPrice(q25)}</strong>
+              <small>{formatSignedDecimalReturn(activeForecast.return_q25)}</small>
+            </div>
+            <div className="cm-lt-ladder__anchor cm-lt-ladder__anchor--center">
+              <small>{t('lt.balanceBand')}</small>
+              <strong>{formatPrice(balLow)} – {formatPrice(balHigh)}</strong>
+            </div>
+            <div className="cm-lt-ladder__anchor cm-lt-ladder__anchor--high">
               <small>{isBullish ? t('lt.bullTarget') : isBearish ? t('lt.invUpper') : t('lt.coreHigh')}</small>
-              <span className="cm-tabular cm-tone-good">{formatPrice(activeForecast.price_q75)}</span>
-              <small className="cm-tabular">{formatSignedDecimalReturn(activeForecast.return_q75)}</small>
+              <strong className="cm-tone-good">{formatPrice(q75)}</strong>
+              <small>{formatSignedDecimalReturn(activeForecast.return_q75)}</small>
             </div>
           </div>
           {activeForecast.invalidation_trigger && (() => {

@@ -113,10 +113,11 @@ MODEL_FEATURES: tuple[str, ...] = (
     "t10y2y",
     "indpro_yoy",
     "vix_z52",
-    "season_sin",
 )
 
-# Compact F0 structural core (11 macro, USD/CNH, physical LME & CFTC COT signals + restocking seasonality).
+# Compact F0 structural core (11 macro, USD/CNH, physical LME & CFTC COT signals).
+# Note: deterministic `season_sin` is kept in features.py for backward-compat and 20D pool,
+# but excluded here after 60D zero-leakage replay confirmed overfitting (R2 -0.46% -> +1.59%).
 STRUCTURAL_CORE_FEATURES: tuple[str, ...] = (
     "real_yield_10y",
     "real_yield_chg26",
@@ -129,7 +130,6 @@ STRUCTURAL_CORE_FEATURES: tuple[str, ...] = (
     "lme_roll_yield_ann",
     "cot_mm_net_pct_oi",
     "cot_mm_crowding_z156",
-    "season_sin",
 )
 
 # Tactical 20D structural set adding medium-horizon copper trend & China equity impulse.
@@ -2575,6 +2575,10 @@ def fit_and_predict_long_term_outlook(
             weekly_bars=panel_bundle.weekly_bars,
             years_covered=panel_bundle.years_covered,
             fred_macro_enabled=panel_bundle.fred_macro_enabled,
+            oecd_cli_enabled=getattr(panel_bundle, "oecd_cli_enabled", False),
+            fred_series_loaded=int(getattr(panel_bundle, "fred_series_loaded", 0)),
+            fred_series_expected=int(getattr(panel_bundle, "fred_series_expected", 7)),
+            missing_macro_series=list(getattr(panel_bundle, "missing_macro_series", [])),
             physical_data_enabled=getattr(panel_bundle, "physical_data_enabled", False),
             cot_positioning_enabled=getattr(panel_bundle, "cot_positioning_enabled", False),
             symbols_used=list(panel_bundle.symbols_used),
