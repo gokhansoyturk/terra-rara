@@ -157,7 +157,7 @@ T+1 `sharpe_ratio`, `tail_capture_rate`, and variance ratio are non-blocking dia
 
 ### 4.2 Mandatory Real-Time Zero-Leakage Replay Gate (`anti-tiny-eval`)
 
-No modeling, feature, loss, ensemble-weight, or calibration change (5D or Long-Term 20D/60D/120D) may be accepted or promoted from aggregate summary tables alone. Every change must follow our published **`anti-tiny-eval>=1.0.2`** Four-Pillar Protocol (see `@GEMINI.md` Section 2):
+No modeling, feature, loss, ensemble-weight, or calibration change (5D or Long-Term 20D/60D/120D) may be accepted or promoted from aggregate summary tables alone. Every change must follow our published **`anti-tiny-eval>=1.1.3`** Four-Pillar Protocol (see `@GEMINI.md` Section 2):
 1. **Pillar 1 — Zero-Leakage Verification:** Pass a strictly causal expanding-origin chronological replay (inputs truncated `<= t`, unsettled targets `> t - H` masked), `non_monotonic_future_corruption_test` (`max_diff == 0.0`), and `cross_window_perturbation_test` / `batch_independence_test` whenever batched or foundation models are involved.
 2. **Pillar 2 — Unconditional Proper Scoring (Principle 1):** Report full-sample `CRPS` / `CRPS Skill`, `FZ0`, `PI80` coverage & `Christoffersen CC`, `Mincer-Zarnowitz beta`, `Clark-West`, and `BalancedDA` / `SignCollapse` guards without imposing outcome-conditioned magnitude floors on Bayes-optimal unconditional means.
 3. **Pillar 3 — Zero-Parameter Capture Decomposition:** Report `DV = DV_cap + DV_tiny + DV_over` shares (`DV_cap/DV`, `DV_tiny/DV`, `DV_over/DV`) and `AUC_cap` (plus pointwise `|pred|/|actual|` and `cap`/`tiny`/`over` role in slice tables — never rely on scale-blind `Dir HIT/MISS` alone).

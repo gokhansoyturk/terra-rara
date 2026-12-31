@@ -8,10 +8,13 @@ from __future__ import annotations
 
 import math
 from itertools import combinations
-from typing import Iterable, Optional
+from typing import Iterable, Literal, Optional
 
 import numpy as np
 from anti_tiny_eval import (
+    christoffersen_cc_test as _ate_christoffersen_cc_test,
+    crps_from_quantiles as _ate_crps_from_quantiles,
+    crps_skill as _ate_crps_skill,
     dv_decomposition_metrics as _ate_dv_decomposition_metrics,
     fz0_loss as _ate_fz0_loss,
 )
@@ -42,18 +45,11 @@ def crps_from_quantiles(
     y: np.ndarray,
     q_mat: np.ndarray,
     quantiles: Iterable[float] = (0.10, 0.25, 0.50, 0.75, 0.90),
+    *,
+    quadrature: Literal["equal", "trapezoidal"] = "equal",
 ) -> float:
-    """Proper CRPS approximation via ``2 * mean`` pinball loss across quantile levels."""
-    y_arr = np.asarray(y, dtype=np.float64)
-    qm = np.asarray(q_mat, dtype=np.float64)
-    qs = tuple(float(q) for q in quantiles)
-    if len(y_arr) == 0 or qm.ndim != 2 or qm.shape[0] != len(y_arr) or qm.shape[1] != len(qs):
-        return 0.0
-    losses = []
-    for idx_q, qv in enumerate(qs):
-        err = y_arr - qm[:, idx_q]
-        losses.append(float(np.mean(np.maximum(qv * err, (qv - 1.0) * err))))
-    return float(2.0 * np.mean(losses))
+    """Proper CRPS approximation via ``2 * weighted mean`` pinball loss across quantile levels."""
+    return float(_ate_crps_from_quantiles(y, q_mat, quantiles=quantiles, quadrature=quadrature))
 
 
 def crps_skill(
@@ -61,14 +57,11 @@ def crps_skill(
     q_mat: np.ndarray,
     q_ref: np.ndarray,
     quantiles: Iterable[float] = (0.10, 0.25, 0.50, 0.75, 0.90),
+    *,
+    quadrature: Literal["equal", "trapezoidal"] = "equal",
 ) -> float:
     """CRPS skill score vs. reference density (``1 - CRPS / CRPS_ref``)."""
-    qs = tuple(float(q) for q in quantiles)
-    c_mod = crps_from_quantiles(y, q_mat, qs)
-    c_ref = crps_from_quantiles(y, q_ref, qs)
-    if c_ref <= 1e-12:
-        return 0.0
-    return float(1.0 - (c_mod / c_ref))
+    return float(_ate_crps_skill(y, q_mat, q_ref, quantiles=quantiles, quadrature=quadrature))
 
 
 def winkler_interval_score(
@@ -104,70 +97,20 @@ def winkler_skill(
     return float(1.0 - (w_mod / w_ref))
 
 
-def _christoffersen_lr_cc(chain: np.ndarray, alpha: float = 0.20) -> Optional[float]:
-    """Single-chain Christoffersen (1998) LR_cc statistic, or None if chain is too short."""
-    h = np.asarray(chain, dtype=np.int64).reshape(-1)
-    n = len(h)
-    if n < 15:
-        return None
-    p_target = max(min(1.0 - float(alpha), 1.0 - 1e-6), 1e-6)
-    n1 = int(np.sum(h))
-    n0 = n - n1
-    p_hat = max(min(n1 / n, 1.0 - 1e-6), 1e-6)
-
-    ll_0 = n1 * math.log(p_target) + n0 * math.log(1.0 - p_target)
-    ll_1 = (n1 * math.log(p_hat) if n1 > 0 else 0.0) + (n0 * math.log(1.0 - p_hat) if n0 > 0 else 0.0)
-    lr_uc = max(0.0, -2.0 * (ll_0 - ll_1))
-
-    n00 = int(np.sum((h[:-1] == 0) & (h[1:] == 0)))
-    n01 = int(np.sum((h[:-1] == 0) & (h[1:] == 1)))
-    n10 = int(np.sum((h[:-1] == 1) & (h[1:] == 0)))
-    n11 = int(np.sum((h[:-1] == 1) & (h[1:] == 1)))
-    pi0 = max(min(n01 / max(n00 + n01, 1), 1.0 - 1e-6), 1e-6) if (n00 + n01) > 0 else p_hat
-    pi1 = max(min(n11 / max(n10 + n11, 1), 1.0 - 1e-6), 1e-6) if (n10 + n11) > 0 else p_hat
-
-    ll_ind0 = ((n00 + n10) * math.log(1.0 - p_hat)) + ((n01 + n11) * math.log(p_hat))
-    ll_ind1 = (
-        (n00 * math.log(1.0 - pi0) if n00 > 0 else 0.0)
-        + (n01 * math.log(pi0) if n01 > 0 else 0.0)
-        + (n10 * math.log(1.0 - pi1) if n10 > 0 else 0.0)
-        + (n11 * math.log(pi1) if n11 > 0 else 0.0)
-    )
-    lr_ind = max(0.0, -2.0 * (ll_ind0 - ll_ind1))
-    return float(lr_uc + lr_ind)
-
-
 def christoffersen_cc_test(
     hits: np.ndarray,
     alpha: float = 0.20,
     *,
     step: int = 1,
+    combination: Literal["cct", "bonferroni", "mean_lr"] = "mean_lr",
 ) -> tuple[float, float]:
     """Christoffersen (1998) joint unconditional coverage & independence LR_cc test.
 
-    When ``step > 1`` (overlapping multi-step forecasts), evaluates non-overlapping
-    phase-shifted sub-chains ``hits[offset::step]`` and averages ``LR_cc`` so
-    mechanical ``MA(step-1)`` serial overlap does not artificially force ``p -> 0``.
+    Delegates to ``anti_tiny_eval.christoffersen_cc_test``. Keeps ``combination="mean_lr"``
+    as the default for backward compatibility with existing CopperMind quality gates;
+    pass ``combination="cct"`` for the Cauchy Combination Test under arbitrary overlap.
     """
-    h = np.asarray(hits, dtype=np.int64).reshape(-1)
-    step_i = max(1, int(step))
-    if step_i <= 1:
-        lr_cc = _christoffersen_lr_cc(h, alpha=alpha)
-        if lr_cc is None:
-            return 0.0, 1.0
-        p_cc = float(1.0 - stats.chi2.cdf(lr_cc, df=2))
-        return lr_cc, p_cc
-
-    lr_vals = [
-        lr
-        for offset in range(step_i)
-        if (lr := _christoffersen_lr_cc(h[offset::step_i], alpha=alpha)) is not None
-    ]
-    if not lr_vals:
-        return 0.0, 1.0
-    lr_cc = float(np.mean(lr_vals))
-    p_cc = float(1.0 - stats.chi2.cdf(lr_cc, df=2))
-    return lr_cc, p_cc
+    return _ate_christoffersen_cc_test(hits, alpha=alpha, step=step, combination=combination)
 
 
 def clark_west_hac_test(

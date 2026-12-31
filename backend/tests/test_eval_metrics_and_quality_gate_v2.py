@@ -67,6 +67,9 @@ def test_eval_metrics_probabilistic_and_hac_primitives():
     c_good = crps_from_quantiles(y, q_good)
     assert c_good > 0.0
     assert crps_skill(y, q_good, q_ref) > 0.20
+    c_trap = crps_from_quantiles(y, q_good, quadrature="trapezoidal")
+    assert c_trap > 0.0
+    assert crps_skill(y, q_good, q_ref, quadrature="trapezoidal") > 0.20
 
     w_good = winkler_interval_score(y, q_good[:, 0], q_good[:, 4], alpha=0.20)
     assert w_good > 0.0
@@ -336,13 +339,17 @@ def test_cer_overlapping_returns_no_variance_explosion_and_christoffersen_multis
     oracle_hits = (np.abs(w5) <= thr).astype(int)
     _, p_naive = christoffersen_cc_test(oracle_hits, alpha=0.20, step=1)
     _, p_multistep = christoffersen_cc_test(oracle_hits, alpha=0.20, step=5)
+    _, p_multistep_cct = christoffersen_cc_test(oracle_hits, alpha=0.20, step=5, combination="cct")
     assert p_naive < 0.05
     assert p_multistep > 0.05
+    assert p_multistep_cct > 0.05
 
     # Clustered misspecification still rejects even with step=5
     bad_hits = np.array([0] * 100 + [1] * 100, dtype=int)
     _, p_bad = christoffersen_cc_test(bad_hits, alpha=0.20, step=5)
+    _, p_bad_cct = christoffersen_cc_test(bad_hits, alpha=0.20, step=5, combination="cct")
     assert p_bad < 0.01
+    assert p_bad_cct < 0.01
 
 
 def test_quality_gate_v2_crps_tighter_blocker_and_non_overlapping_warnings():

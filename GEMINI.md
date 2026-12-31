@@ -12,9 +12,9 @@ Live models, features, losses, and hyperparameters in code and `docs/model-archi
 - **Weekend ghost bars:** Filter `dayofweek >= 5` futures bars across ingestion, price loading, feature builds, and DB cleanup.
 - **Causality & quantiles:** Align `H`-step targets to `[t+1..t+H]` and train/fit scalers, selectors, and calibrators only on settled origins (`target_date <= train_end`, i.e., `<= train_end - H`). Enforce `cross_learning=False` for batched/foundation models (e.g., Chronos, TimesFM) and `quantile_crossing_rate == 0` (aggregate multi-step daily quantiles via RSS L2 half-width or direct horizon modeling).
 
-## Model Evaluation (`anti-tiny-eval>=1.1.0`)
+## Model Evaluation (`anti-tiny-eval>=1.1.3`)
 Before accepting or promoting any 5D or 20D/60D/120D modeling, feature, loss, weight, or calibration change, run a causal expanding-origin replay with production-path parity (`target_mode="unconditional"` calibrated `q50`/cones; `target_mode="actionable"` Hold-Zone/scenario layers separately) across bull, bear, and choppy regimes:
-- **Leakage checks:** `non_monotonic_future_corruption_test` (`max_diff == 0.0`), plus `cross_window_perturbation_test` for batched/foundation models.
+- **Leakage checks:** `non_monotonic_future_corruption_test` (`max_diff == 0.0`), plus `cross_window_perturbation_test` and `black_box_batch_hinge_test` for batched/foundation models.
 - **Unconditional distribution:** Evaluate via `evaluate_four_pillar_protocol` (`CRPS`, `FZ0`, `PI80`, `Christoffersen CC`, `Mincer-Zarnowitz beta`, `Clark-West`, `BalancedDA`/`SignCollapse`). Do not add artificial magnitude floors (e.g., `RealHit40`) to unconditional means.
 - **Actionable capture & utility:** Evaluate via `dv_decomposition_metrics` (`DV_cap/DV`, `AUC_cap`), `pointwise_decomposition`, `hurdle_two_pillar_score`, `multi_offset_strategy_metrics(sizing="vol_clipped")` at `4bp`/`8bp` costs (do not use scale-blind `sign` PnL as primary evidence), plus `deflated_sharpe_ratio`, `cscv_pbo` (homogeneous grids only), and `two_half_ic_consistency`.
 - **Report format:** Include both a non-overlapping chronological slice table (entry/settlement dates, prices, realized `%`, `q50` `%`, `[q10, q90]`, `X_t`, `|pred|/|actual|`, `DV` class, `PI80`, `vol_clipped` 4bp/8bp net PnL) and the Four-Pillar multi-regime summary.

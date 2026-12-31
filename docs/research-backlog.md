@@ -4,10 +4,10 @@ Bu dosya, anlık üretim önceliği olmayan ancak ileride **kontrollü ve sızı
 
 ## Bağlayıcı Değerlendirme ve Eleme Standardı
 
-Hiçbir Ar-Ge adayı tek başına ham `MAE`, `Pinball`, ölçekten bağımsız `Dir HIT/MISS` veya tek-offset `Sharpe` ile elenmez ya da üretime alınmaz. Tüm deneyler **`anti-tiny-eval>=1.0.2`** Four-Pillar Protocol (`evaluate_four_pillar_protocol`) ve aşağıdaki ilkelerle değerlendirilir:
+Hiçbir Ar-Ge adayı tek başına ham `MAE`, `Pinball`, ölçekten bağımsız `Dir HIT/MISS` veya tek-offset `Sharpe` ile elenmez ya da üretime alınmaz. Tüm deneyler **`anti-tiny-eval>=1.1.3`** Four-Pillar Protocol (`evaluate_four_pillar_protocol`) ve aşağıdaki ilkelerle değerlendirilir:
 
 - **Referans dokümanlar:**
-  - `anti-tiny-eval>=1.0.2` (yayımlanmış Python paketi & `@GEMINI.md` Bölüm 2)
+  - `anti-tiny-eval>=1.1.3` (yayımlanmış Python paketi & `@GEMINI.md` Bölüm 2)
   - [5d-forecasting-risk-cone-postmortem-and-status-20261127.md](./reports/5d-forecasting-risk-cone-postmortem-and-status-20261127.md) (tarihsel Benchmark V4/V5 notu)
   - [tactical-5d-two-pillar-v7-audit-20261202.md](./reports/tactical-5d-two-pillar-v7-audit-20261202.md) (tarihsel Tactical 5D v7 denetimi)
   - [5d-volregime-tactical-v8-and-ci-repair-audit-20261219.md](./reports/5d-volregime-tactical-v8-and-ci-repair-audit-20261219.md) (Vol-Regime Ridge ve Tactical 5D v8 raporu)
