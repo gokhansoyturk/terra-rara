@@ -1704,7 +1704,16 @@ def fit_ensemble(
     X_roll_f0 = frame.X[roll][:, f0_idx] if f0_idx else frame.X[roll]
     X_train_f0 = frame.X[train_pos][:, f0_idx] if f0_idx else frame.X[train_pos]
     ridge = fit_ridge(X_roll_f0, z_roll, f0_names or frame.features, params, horizon_weeks=H)
-    regime = fit_regime_classifier(X_train_f0, classes, params)
+    if abs(float(params.logit_weight)) <= 1e-12:
+        counts = np.bincount(classes, minlength=3).astype(np.float64) + 1.0
+        prior = counts / counts.sum()
+        regime = FittedRegime(
+            CausalPreprocessor(np.zeros(0, dtype=np.float64), None, params.x_clip),
+            None,
+            prior,
+        )
+    else:
+        regime = fit_regime_classifier(X_train_f0, classes, params)
 
     tabm_prep = fit_causal_preprocessor(
         frame.X[train_pos], params.x_clip, use_robust=True, selected_indices=f0_idx
@@ -2021,6 +2030,24 @@ def _bounded_upside_downside_ratio(hi_price: float, lo_price: float, ref_price: 
     return _round(float(np.clip(raw, 0.05, 20.0)), 4)
 
 
+_ROBUST_15_85_SIGMA_FACTOR: float = float(stats.norm.ppf(0.85) - stats.norm.ppf(0.15))
+
+
+def _display_z_scale_factor(prep: Optional[CausalPreprocessor]) -> float:
+    """Convert RobustScaler(q_lo, q_hi) units to Gaussian-equivalent sigma units for UI display only."""
+    if prep is None or not isinstance(prep.scaler, RobustScaler):
+        return 1.0
+    q_range = getattr(prep.scaler, "quantile_range", None)
+    if isinstance(q_range, (tuple, list)) and len(q_range) == 2:
+        lo = float(q_range[0]) / 100.0
+        hi = float(q_range[1]) / 100.0
+        if 0.0 < lo < hi < 1.0:
+            span = float(stats.norm.ppf(hi) - stats.norm.ppf(lo))
+            if math.isfinite(span) and span > 1e-6:
+                return span
+    return _ROBUST_15_85_SIGMA_FACTOR
+
+
 def _committee_local_contributions(
     fit: EnsembleFit,
     x_row: np.ndarray,
@@ -2034,6 +2061,9 @@ def _committee_local_contributions(
     """Compute local signed contributions across ALL active committee legs (CB + LGBM + TabM + Ridge)."""
     contrib_map: dict[str, float] = {}
     z_map: dict[str, float] = {}
+    tree_z_scale = _display_z_scale_factor(fit.tree_prep)
+    tabm_z_scale = _display_z_scale_factor(fit.tabm_prep)
+    ridge_z_scale = _display_z_scale_factor(fit.ridge.prep)
 
     if (
         catboost_weight > 1e-6
@@ -2055,7 +2085,7 @@ def _committee_local_contributions(
             for j in range(width):
                 fname = fit.mrmr_features[j]
                 contrib_map[fname] = contrib_map.get(fname, 0.0) + float(catboost_weight) * float(raw_c_cb[j])
-                z_map.setdefault(fname, float(Xs_row[0, j]))
+                z_map.setdefault(fname, float(Xs_row[0, j]) * tree_z_scale)
 
     if (
         lgbm_weight > 1e-6
@@ -2082,7 +2112,7 @@ def _committee_local_contributions(
             for j in range(width):
                 fname = fit.mrmr_features[j]
                 contrib_map[fname] = contrib_map.get(fname, 0.0) + float(lgbm_weight) * float(raw_c[j])
-                z_map.setdefault(fname, float(Xs_row[0, j]))
+                z_map.setdefault(fname, float(Xs_row[0, j]) * tree_z_scale)
 
     if (
         tabm_weight > 1e-6
@@ -2103,7 +2133,7 @@ def _committee_local_contributions(
             for j in range(width_f0):
                 fname = fit.f0_features[j]
                 contrib_map[fname] = contrib_map.get(fname, 0.0) + float(tabm_weight) * float(raw_c_f0[j])
-                z_map.setdefault(fname, float(Xs_f0[0, j]))
+                z_map.setdefault(fname, float(Xs_f0[0, j]) * tabm_z_scale)
 
     if ridge_weight > 1e-6:
         if fit.tabm_prep is not None and fit.tabm_prep.selected_indices is not None:
@@ -2116,7 +2146,7 @@ def _committee_local_contributions(
             contrib_ret = contrib_z * float(sigma_h) * float(ridge_weight)
             for j, feat in enumerate(fit.ridge.features):
                 contrib_map[feat] = contrib_map.get(feat, 0.0) + float(contrib_ret[j])
-                z_map.setdefault(feat, float(z_scores[j]))
+                z_map.setdefault(feat, float(z_scores[j]) * ridge_z_scale)
 
     return contrib_map, z_map
 
@@ -2173,6 +2203,7 @@ def _driver_items(
     if contrib_z.size == 0:
         return []
     z_scores = fit.ridge.standardize(x_in)[0]
+    ridge_z_scale = _display_z_scale_factor(fit.ridge.prep)
     eff_scale_rw = max(0.05, eff_rw)
     contrib_ret = contrib_z * sigma_h * eff_scale_rw
     order = np.argsort(-np.abs(contrib_ret))[:top_k]
@@ -2186,7 +2217,7 @@ def _driver_items(
                 feature=feat,
                 label=meta["label"],
                 pillar=meta["pillar"],
-                z_score=_round(z_scores[j], 4),
+                z_score=_round(float(z_scores[j]) * ridge_z_scale, 4),
                 contribution_return=_round(c, 6),
                 direction="BULLISH" if c > 1e-6 else ("BEARISH" if c < -1e-6 else "NEUTRAL"),
             )

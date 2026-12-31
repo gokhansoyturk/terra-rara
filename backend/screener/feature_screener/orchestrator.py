@@ -556,6 +556,7 @@ class FeatureScreener:
             # Core copper & broad metals ETFs
             "etf_copper": 1,
             "etf_metals": 1,
+            "etf_miners": 1,
             # Capped mining sector (avoid 11 collinear miner clones)
             "miner_major": 2,
             "miner_mid": 1,

@@ -1328,7 +1328,10 @@ def predict_tactical_5d(
                     st = "RANGE_BOUND"
 
         stance_list.append(st)
-        inv_mult = float(tactical_params.get("invalidation_mult", 0.80) or 0.80)
+        inv_mult = float(
+            tactical_params.get("invalidation_mult", DEFAULT_INVALIDATION_MULT)
+            or DEFAULT_INVALIDATION_MULT
+        )
         if st == "BULLISH":
             active[i] = True
             tgt = float(cond_bull_ret[i])

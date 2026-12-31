@@ -514,8 +514,14 @@ def test_fit_linear_hybrid_blend_activates_when_skillful_and_rejects_weak_prior(
         "n_train": 500,
     }
 
-    # Default orthogonal_additive mode preserves centered TFT alongside Ridge prior
-    orth = fit_linear_hybrid_blend(y, p_tft, p_lin_good, linear_prior_params=lin_params)
+    # Explicit orthogonal_additive mode preserves centered TFT alongside Ridge prior
+    orth = fit_linear_hybrid_blend(
+        y,
+        p_tft,
+        p_lin_good,
+        linear_prior_params=lin_params,
+        combine_mode="orthogonal_additive",
+    )
     assert orth["enabled"] is True
     assert orth["combine_mode"] == "orthogonal_additive"
     assert orth["prior_type"] == "causal_linear_ridge"
@@ -525,7 +531,13 @@ def test_fit_linear_hybrid_blend_activates_when_skillful_and_rejects_weak_prior(
 
     # Catastrophically anti-directional / failing prior is rejected in orthogonal mode
     p_lin_anti = -0.60 * (y - np.mean(y))
-    anti = fit_linear_hybrid_blend(y, p_tft, p_lin_anti, linear_prior_params=lin_params)
+    anti = fit_linear_hybrid_blend(
+        y,
+        p_tft,
+        p_lin_anti,
+        linear_prior_params=lin_params,
+        combine_mode="orthogonal_additive",
+    )
     assert anti["enabled"] is False
     assert anti["w_prior"] == 0.0
 
@@ -588,7 +600,13 @@ def test_orthogonal_anchor_fallback_does_not_sabotage_strong_tft():
         "n_train": 500,
     }
 
-    res = fit_linear_hybrid_blend(y, p_tft, p_lin_weak, linear_prior_params=lin_params)
+    res = fit_linear_hybrid_blend(
+        y,
+        p_tft,
+        p_lin_weak,
+        linear_prior_params=lin_params,
+        combine_mode="orthogonal_additive",
+    )
     assert res["val_tft_da"] >= 0.70
     assert res["val_prior_mae_vs_naive"] <= 1.08
     assert res["val_prior_da"] >= 0.40
@@ -605,6 +623,7 @@ def test_orthogonal_anchor_fallback_does_not_sabotage_strong_tft():
         p_lin_weak,
         linear_prior_params=lin_params,
         max_da_degradation=0.01,
+        combine_mode="orthogonal_additive",
     )
     assert res_strict["enabled"] is False
     assert res_strict["reason"] == "tft_standalone_strong_on_validation"

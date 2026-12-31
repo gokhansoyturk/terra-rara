@@ -2096,16 +2096,33 @@ def train_tft_model(
             try:
                 from app.eval_metrics import dv_decomposition_metrics
                 from deep_learning.calibration.tactical_5d import (
+                    DEFAULT_BARRIER_KAPPA,
+                    DEFAULT_CLOSE_THRESH,
                     _brier_3class,
                     compute_triple_barrier_and_excursion_targets,
                     predict_tactical_5d,
                 )
+
+                h_tac = min(int(cfg.forecast.primary_horizon_days), int(pred_np.shape[1]))
+                test_stack_q50 = (
+                    np.sum(np.asarray(pred_np[:, :h_tac, median_idx], dtype=np.float64), axis=1)
+                    if h_tac > 0
+                    else None
+                )
+                if (
+                    test_stack_q50 is not None
+                    and cfg.weekly_loss.weekly_median_cap is not None
+                    and float(cfg.weekly_loss.weekly_median_cap) > 0.0
+                ):
+                    cap_val = float(cfg.weekly_loss.weekly_median_cap)
+                    test_stack_q50 = np.clip(test_stack_q50, -cap_val, cap_val)
 
                 tac_out = predict_tactical_5d(
                     master_df,
                     tactical_5d_params,
                     har_gjr_params=har_gjr_params,
                     positions=test_origin_pos_cqr,
+                    stack_q50=test_stack_q50,
                 )
                 test_skew_tilt = tac_out["skew_tilt"]
 
@@ -2140,8 +2157,12 @@ def train_tft_model(
                             master_df,
                             sig_full,
                             horizon=int(cfg.forecast.primary_horizon_days),
-                            barrier_kappa=float(tactical_5d_params.get("barrier_kappa", 1.15)),
-                            close_thresh=float(tactical_5d_params.get("close_thresh", 0.55)),
+                            barrier_kappa=float(
+                                tactical_5d_params.get("barrier_kappa", DEFAULT_BARRIER_KAPPA)
+                            ),
+                            close_thresh=float(
+                                tactical_5d_params.get("close_thresh", DEFAULT_CLOSE_THRESH)
+                            ),
                         )
                         cls_pick = tgt_all["y_cls"][pos_sub]
                         if np.all(cls_pick >= 0):
@@ -2150,7 +2171,9 @@ def train_tft_model(
                         cls_val = None
 
                     if cls_val is None:
-                        cthr = float(tactical_5d_params.get("close_thresh", 0.55))
+                        cthr = float(
+                            tactical_5d_params.get("close_thresh", DEFAULT_CLOSE_THRESH)
+                        )
                         cls_val = np.where(
                             y_tac_sub >= cthr * sig_tac,
                             2,

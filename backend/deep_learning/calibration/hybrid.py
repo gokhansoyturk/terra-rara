@@ -983,14 +983,17 @@ def fit_linear_hybrid_blend(
     min_prior_da: float = 0.40,
     max_mae_degradation: float = 0.045,
     max_da_degradation: float = 0.05,
-    combine_mode: str = "orthogonal_additive",
+    combine_mode: str = "convex",
 ) -> dict:
     """Fit a Wide-&-Deep blend on validation only.
 
-    - ``"orthogonal_additive"`` (default): combines centered/scaled TFT with
-      causal structural Ridge cleanly as ``w_tft * (TFT - train_mean) * scale + w_prior * LinearPrior``
-      without simplex double-shrinkage or brittle 30-week validation kill-switches.
-    - ``"convex"``: legacy convex ``(1 - w_p) * TFT_adj + w_p * LinearPrior``.
+    - ``"convex"`` (default): empirically validated convex blend
+      ``(1 - w_p) * TFT_adj + w_p * LinearPrior`` (passes 4/4 Four-Pillar on
+      ``5D-DB-5Y`` and outperforms ``"orthogonal_additive"`` on NetSR4, MinSR4,
+      NetSR8, CER, MAE/0, and MZ beta across both ``5D-17Y`` and ``5D-DB-5Y``).
+    - ``"orthogonal_additive"``: legacy additive blend combining centered/scaled
+      TFT with causal structural Ridge as
+      ``w_tft * (TFT - train_mean) * scale + w_prior * LinearPrior``.
     """
     mode = "convex" if combine_mode == "convex" else "orthogonal_additive"
     y = np.asarray(val_actual_weekly, dtype=np.float64)

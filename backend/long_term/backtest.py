@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import math
 from dataclasses import dataclass, field
 from typing import Iterable, Optional
@@ -9,6 +10,8 @@ from typing import Iterable, Optional
 import numpy as np
 import pandas as pd
 from scipy import stats
+
+logger = logging.getLogger(__name__)
 
 from app.eval_metrics import (
     ForecastBundle,
@@ -542,8 +545,8 @@ def run_horizon_walk_forward(
             )
             batch_hinge_flagged = bool(hinge_res["flagged_leak"])
             batch_hinge_p = round(float(hinge_res["p_value"]), 4)
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.warning("LT batch hinge test failed (fail-open): %s", exc)
     def _opt_round(val: Optional[float], digits: int) -> Optional[float]:
         if val is None:
             return None

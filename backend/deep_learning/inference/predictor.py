@@ -1119,6 +1119,18 @@ class TFTPredictor:
             result["volatility_stress"] = volatility_stress
         if tactical_5d is not None:
             result["tactical_5d"] = tactical_5d
+        raw_t_df = (
+            conformal_artifact.get("prior_student_t_df")
+            if isinstance(conformal_artifact, dict)
+            else None
+        )
+        if raw_t_df is not None:
+            try:
+                f_df = float(raw_t_df)
+                if np.isfinite(f_df) and f_df > 2.0:
+                    result["prior_student_t_df"] = f_df
+            except (TypeError, ValueError):
+                pass
         model_diagnostics: dict[str, Any] = {
             "tft_raw_return": round(tft_raw_weekly_ret, 6) if tft_raw_weekly_ret is not None else None,
             "ridge_return": round(ridge_weekly_ret, 6) if ridge_weekly_ret is not None else None,
@@ -1612,6 +1624,8 @@ def _compute_directional_corridor(
     weekly_q90: Any,
     reference_price: Any,
     tactical_5d: Optional[dict],
+    *,
+    student_t_df: float = 5.5,
 ) -> Optional[dict]:
     """Compute LT-style directional 5D quantile slice gated by Tactical 5D v8 stance."""
     import math
@@ -1633,11 +1647,23 @@ def _compute_directional_corridor(
     q25 = _fin(weekly_q25)
     q75 = _fin(weekly_q75)
 
-    # Fallback cleanly to Gaussian quartile ratio inside valid [q10, med, q90] bounds.
+    # Fallback cleanly to Student-t(df) quartile ratio inside valid [q10, med, q90] bounds.
     if q25 is None or q75 is None or not (q25 <= med <= q75):
         if q10 is not None and q90 is not None and q10 <= med <= q90:
-            q25 = med - 0.526 * (med - q10)
-            q75 = med + 0.526 * (q90 - med)
+            from scipy import stats as scipy_stats
+
+            df_t = _fin(student_t_df)
+            if df_t is None or df_t <= 2.0:
+                df_t = 5.5
+            q_ratio = float(
+                np.clip(
+                    scipy_stats.t.ppf(0.75, df=df_t) / scipy_stats.t.ppf(0.90, df=df_t),
+                    0.30,
+                    0.70,
+                )
+            )
+            q25 = med - q_ratio * (med - q10)
+            q75 = med + q_ratio * (q90 - med)
         else:
             return None
 
@@ -1783,6 +1809,14 @@ def generate_tft_analysis(
     volatility_stress = prediction.get("volatility_stress")
     tactical_5d = prediction.get("tactical_5d")
     model_diagnostics = prediction.get("model_diagnostics")
+    corridor_t_df = prediction.get("prior_student_t_df")
+    if corridor_t_df is None and hasattr(predictor, "_load_conformal_artifact"):
+        try:
+            c_art = predictor._load_conformal_artifact()
+            if isinstance(c_art, dict):
+                corridor_t_df = c_art.get("prior_student_t_df")
+        except Exception:
+            corridor_t_df = None
     directional_corridor = _compute_directional_corridor(
         weekly_ret=weekly_ret,
         weekly_q10=weekly_q10,
@@ -1791,6 +1825,7 @@ def generate_tft_analysis(
         weekly_q90=weekly_q90,
         reference_price=prediction.get("reference_price"),
         tactical_5d=tactical_5d,
+        student_t_df=corridor_t_df if corridor_t_df is not None else 5.5,
     )
     neutral_band_pct = round(neutral_band * 100.0, 2)
     has_directional_edge = direction != "NEUTRAL"

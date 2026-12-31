@@ -466,9 +466,9 @@ def test_wave_b_adversarial_round1_regressions(tmp_path, monkeypatch, capsys):
     assert parsed["suite2_realtime"]["summary"]["max_leakage_diff"] is None
     assert parsed["suite2_realtime"]["summary"]["har_gjr_mutant_diff"] is None
     fp_block = parsed["suite1_8fold"]["summary"].get("anti_tiny_four_pillar")
-    if fp_block is not None:
-        assert fp_block["p1_mutant_audited"] is False
-        assert fp_block["p1_batch_audited"] is False
+    assert fp_block is not None
+    assert fp_block["p1_mutant_audited"] is False
+    assert fp_block["p1_batch_audited"] is False
 
     # Finding #3: LT walk-forward rejects float("nan") as p1_audited and outputs strict JSON
     daily = _make_synthetic_daily_panel(n_bdays=1100, seed=13)

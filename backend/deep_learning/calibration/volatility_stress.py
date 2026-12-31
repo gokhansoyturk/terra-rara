@@ -842,7 +842,23 @@ def predict_har_gjr_volatility_stress(
         ],
         dtype=object,
     )
-    risk_budget_mult = np.where(regimes == "HIGH_STRESS", 0.70, np.where(regimes == "ELEVATED", 0.85, 1.00))
+    if version >= 2:
+        stress_excess = np.maximum(stress_ratio - 1.0, 0.0)
+        vol_tail_excess = np.where(
+            np.isfinite(vol_percentile),
+            np.maximum(vol_percentile - float(high_pct), 0.0)
+            / max(100.0 - float(high_pct), 1.0),
+            0.0,
+        )
+        risk_budget_mult = np.clip(
+            1.0 / (1.0 + 0.55 * stress_excess + 0.45 * excess + 0.25 * vol_tail_excess),
+            0.50,
+            1.00,
+        )
+    else:
+        risk_budget_mult = np.where(
+            regimes == "HIGH_STRESS", 0.70, np.where(regimes == "ELEVATED", 0.85, 1.00)
+        )
 
     return {
         "hat_vol_5d": hat_vol_5d,

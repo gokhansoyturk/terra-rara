@@ -80,7 +80,10 @@ def test_legacy_checkpoint_fallback_derives_q25_q75_from_q10_q90():
     )
     assert corridor is not None
     assert corridor["mode"] == "bull_target"
-    expected_q75 = 0.002 + 0.526 * (0.042 - 0.002)
+    from scipy import stats
+
+    q_ratio = float(stats.t.ppf(0.75, df=5.5) / stats.t.ppf(0.90, df=5.5))
+    expected_q75 = 0.002 + q_ratio * (0.042 - 0.002)
     assert corridor["zone_high_return"] == pytest.approx(expected_q75, abs=1e-5)
     assert corridor["zone_low_return"] == pytest.approx(0.5 * (0.002 + expected_q75), abs=1e-5)
 

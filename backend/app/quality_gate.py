@@ -408,14 +408,22 @@ def evaluate_quality_gate_v2(metrics: Mapping[str, Any]) -> QualityGateReport:
     if weekly_sharpe_hac is None:
         weekly_sharpe_hac = _metric_float(metrics, "weekly_sharpe_ratio")
 
+    weekly_mo_sr_4bp = _metric_float(metrics, "weekly_multi_offset_net_sharpe_4bp")
+    score_sharpe = weekly_mo_sr_4bp if weekly_mo_sr_4bp is not None else weekly_sharpe_hac
+    weekly_mo_cer_4bp = _metric_float(metrics, "weekly_multi_offset_cer_bps_4bp")
+    score_cer = (
+        weekly_mo_cer_4bp
+        if weekly_mo_cer_4bp is not None
+        else _metric_float(metrics, "weekly_delta_cer_bps")
+    )
     proper_skill = weekly_crps_skill if weekly_crps_skill is not None else weekly_pinball_skill
     q_score = _compute_quality_score(
         crps_skill=proper_skill,
         winkler_skill=_metric_float(metrics, "weekly_winkler_skill"),
         pi80_coverage=_metric_float(metrics, "weekly_pi80_coverage"),
         cc_p=weekly_cc_p,
-        sharpe_hac=weekly_sharpe_hac,
-        delta_cer_bps=_metric_float(metrics, "weekly_delta_cer_bps"),
+        sharpe_hac=score_sharpe,
+        delta_cer_bps=score_cer,
         da=_metric_float(metrics, "weekly_directional_accuracy"),
         mag_ratio=_metric_float(metrics, "weekly_magnitude_ratio"),
         n_blocking=len(reasons),
@@ -861,7 +869,7 @@ def evaluate_long_term_quality_gate(
     if not econ_ok:
         reasons.append(
             f"LT[{horizon_key}] Insufficient economic/probabilistic edge "
-            f"(Sharpe={eff_sharpe}, NetSR4bp={mo_net_sr_4bp}, dCER={delta_cer_bps}, "
+            f"(Sharpe={eff_sharpe}, NetSR4bp={mo_net_sr_4bp}, dCER={eff_cer}, "
             f"CRPS_Skill={crps_skill}, DA={da})"
         )
     if two_half_lt is False:

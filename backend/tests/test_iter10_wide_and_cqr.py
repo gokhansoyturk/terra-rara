@@ -243,6 +243,7 @@ def test_structural_6f_sign_guarded_wide_prior_and_blend_bounds():
         val_pred,
         linear_prior_params=prior,
         tft_train_mean=0.004,
+        combine_mode="orthogonal_additive",
     )
     assert blend["enabled"] is True
     assert blend["combine_mode"] == "orthogonal_additive"
