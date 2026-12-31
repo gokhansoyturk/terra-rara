@@ -26,11 +26,10 @@ FROM python:3.11-slim@sha256:9a7765b36773a37061455b332f18e265e7f58f6fea9c419a550
 
 WORKDIR /code
 
-# OS deps: redis-server + supervisor + build tools
+# OS deps: redis-server + supervisor (runtime only, no compiler bloat)
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    gcc \
     libgomp1 \
-    libpq-dev \
+    libpq5 \
     redis-server \
     supervisor \
     curl \
@@ -43,19 +42,20 @@ ENV PYTHONUNBUFFERED=1 \
     PYTHONPATH=/code \
     REDIS_URL=redis://127.0.0.1:6379/0 \
     HF_HOME=/data/hf_cache \
-    HF_HUB_ENABLE_HF_TRANSFER=1 \
+    HF_XET_HIGH_PERFORMANCE=1 \
     HF_HUB_DISABLE_PROGRESS_BARS=1 \
     TRANSFORMERS_VERBOSITY=error \
     TRANSFORMERS_NO_ADVISORY_WARNINGS=1 \
     TOKENIZERS_PARALLELISM=false
 
-# Install compiled Rust PyO3 wheel from builder stage (~250 KB) + Rust hf_transfer
+# Install compiled Rust PyO3 wheel from builder stage (~250 KB)
 COPY --from=rust-builder /wheels /wheels
-RUN pip install --no-cache-dir /wheels/*.whl hf_transfer && rm -rf /wheels
+RUN pip install --no-cache-dir /wheels/*.whl && rm -rf /wheels
 
-# Python deps
+# Python deps (constrained to match CI TFT reproducibility pins)
 COPY ./requirements.txt /code/requirements.txt
-RUN pip install --no-cache-dir --upgrade -r /code/requirements.txt
+COPY ./constraints-tft.txt /code/constraints-tft.txt
+RUN pip install --no-cache-dir -c /code/constraints-tft.txt -r /code/requirements.txt
 
 # Pre-cache ProsusAI/finbert and amazon/chronos-2 weights in image layer to eliminate cold-start download on HF Space
 RUN python -c "from transformers import AutoTokenizer, AutoModelForSequenceClassification; AutoTokenizer.from_pretrained('ProsusAI/finbert'); AutoModelForSequenceClassification.from_pretrained('ProsusAI/finbert')" || true; \
@@ -73,8 +73,8 @@ COPY ./deep_learning /code/deep_learning
 COPY ./backtest /code/backtest
 COPY ./long_term /code/long_term
 
-# Copy pre-trained model files (from Kaggle)
-COPY ./data/models /data/models
+# Model directory (populated by HF Hub sync or volume mount at runtime)
+RUN mkdir -p /data/models/tft
 
 # Supervisor config
 COPY ./supervisord.conf /etc/supervisor/conf.d/supervisord.conf

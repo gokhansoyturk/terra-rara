@@ -1,10 +1,9 @@
-import type { MotionValue } from 'framer-motion';
 import { StructuralCommitteePreview } from './previews/StructuralCommitteePreview';
 import { CatalystCuprumPreview } from './previews/CatalystCuprumPreview';
 import { TacticalConePreview } from './previews/TacticalConePreview';
 import './previews/previews.css';
 
-export function MarketPreview(_props: { progress?: MotionValue<number> }) {
+export function MarketPreview() {
   return (
     <figure className="cm-preview cm-preview--v2">
       <StructuralCommitteePreview />
@@ -12,7 +11,7 @@ export function MarketPreview(_props: { progress?: MotionValue<number> }) {
   );
 }
 
-export function NewsPreview(_props: { progress?: MotionValue<number> }) {
+export function NewsPreview() {
   return (
     <figure
       className="cm-preview cm-preview--v2"
@@ -23,7 +22,7 @@ export function NewsPreview(_props: { progress?: MotionValue<number> }) {
   );
 }
 
-export function ForecastPreview(_props: { progress?: MotionValue<number> }) {
+export function ForecastPreview() {
   return (
     <figure className="cm-preview cm-preview--v2 cm-preview--forecast">
       <TacticalConePreview />

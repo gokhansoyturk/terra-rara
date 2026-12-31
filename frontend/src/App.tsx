@@ -7,14 +7,12 @@ import { RouteBoundary } from './components/ui/RouteBoundary';
 import { BrandMark } from './components/ui/BrandMark';
 import { TerraCursor } from './components/ui/TerraCursor';
 import { LogoTransitionProvider } from './components/ui/LogoTransition';
-import { CuprumProvider } from './contexts/CuprumContext';
 import { PreferencesProvider, usePreferences } from './contexts/PreferencesContext';
 import type { TranslationKey } from './i18n/translations';
 import { useObservatoryInteractionAudio } from './utils/cosmicVision';
 import { motionTokens } from './design/motion';
 import { scrollToElement } from './design/scroll';
 import { SpeedInsights } from '@vercel/speed-insights/react';
-import './App.css';
 
 const AppShell = lazy(() => import('./layouts/AppShell').then(m => ({ default: m.AppShell })));
 const OverviewPage = lazy(() => import('./pages/OverviewPage').then(m => ({ default: m.OverviewPage })));
@@ -153,11 +151,9 @@ export default function App() {
       <QueryClientProvider client={queryClient}>
         <BrowserRouter>
           <LogoTransitionProvider>
-            <CuprumProvider>
-              <ObservatoryAudio/>
-              <AppRoutes/>
-              <SpeedInsights/>
-            </CuprumProvider>
+            <ObservatoryAudio/>
+            <AppRoutes/>
+            <SpeedInsights/>
           </LogoTransitionProvider>
         </BrowserRouter>
       </QueryClientProvider>

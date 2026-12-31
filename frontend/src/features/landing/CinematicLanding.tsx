@@ -90,15 +90,10 @@ function SceneSurface({ progress, range, persist = false, className = '', childr
 }
 
 function DashboardComposition({ progress }: { progress: MotionValue<number> }) {
-  const marketProgress = useTransform(progress, [.17, .30], [0, 1]);
-  const newsProgress = useTransform(progress, [.39, .59], [0, 1]);
-  // Let the forecast clear before p = 0.75 so Venus and the emerging Milky Way
-  // have an unobstructed negative-space stage.
-  const forecastProgress = useTransform(progress, [.60, .74], [0, 1]);
   return <div className="cm-dashboard-composition">
-    <SceneSurface progress={progress} range={[.16, .22, .36, .39]}><MarketPreview progress={marketProgress}/></SceneSurface>
-    <SceneSurface progress={progress} range={[.39, .42, .575, .59]}><NewsPreview progress={newsProgress}/></SceneSurface>
-    <SceneSurface progress={progress} range={[.60, .625, .69, .74]} className="cm-cinematic-surface--forecast"><ForecastPreview progress={forecastProgress}/></SceneSurface>
+    <SceneSurface progress={progress} range={[.16, .22, .36, .39]}><MarketPreview/></SceneSurface>
+    <SceneSurface progress={progress} range={[.39, .42, .575, .59]}><NewsPreview/></SceneSurface>
+    <SceneSurface progress={progress} range={[.60, .625, .69, .74]} className="cm-cinematic-surface--forecast"><ForecastPreview/></SceneSurface>
   </div>;
 }
 
@@ -166,15 +161,11 @@ function StickyWorld({ progress, releaseProgress, quality }: { progress: MotionV
       <BackgroundWord progress={progress} word={t('landing.bgWord4')} range={[.60, .64, .69, .745]} reverse/>
       <BackgroundWord progress={progress} word={t('landing.bgWord5')} range={[.86, .90, .95, .995]} finale/>
     </div>
-    <ParticleWorld progress={progress} releaseProgress={entryRevealProgressOrFallback(releaseProgress)} quality={quality}/>
+    <ParticleWorld progress={progress} releaseProgress={releaseProgress} quality={quality}/>
     <motion.div className="cm-cinematic-symbol" style={{ opacity: signalOpacity, visibility: signalVisibility, scale: signalScale, y: signalY }} aria-hidden="true"><div data-cm-route-reveal="surface" className="cm-cinematic-symbol-reveal"><CopperSignal progress={signalPath}/></div></motion.div>
     <DashboardComposition progress={progress}/>
     <div className="cm-cinematic-progress" aria-hidden="true"><motion.span style={{ scaleX: progress }}/></div>
   </div>;
-}
-
-function entryRevealProgressOrFallback(value: MotionValue<number>) {
-  return value;
 }
 
 export function CinematicLanding({ quality = 'high', entry }: { quality?: ParticleQuality; entry?: CinematicEntryRenderer }) {

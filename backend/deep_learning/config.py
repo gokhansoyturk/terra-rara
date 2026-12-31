@@ -59,8 +59,6 @@ class SentimentFeatureConfig:
 
 @dataclass(frozen=True)
 class LMEConfig:
-    nasdaq_api_key_env: str = "NASDAQ_DATA_LINK_API_KEY"
-    quandl_dataset: str = "LME/PR_CU"
     stock_change_windows: tuple[int, ...] = (1, 5, 10, 20)
     depletion_window: int = 20
     futures_symbols: tuple[str, ...] = ("HG=F",)

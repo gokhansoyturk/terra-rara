@@ -68,13 +68,15 @@ concurrency:
 jobs:
     # ─────────────────────────────────────────────────────────────────────────
     # JOB 1 — Hyperparameter search (~108 min, up to 355 min timeout budget)
-    # Skipped on weekly scheduled cron (which uses fixed known_good defaults,
-    # ~4 min training). Run manually via workflow_dispatch with run_hyperopt=true
-    # for monthly/ad-hoc re-search.
+    # Skipped on weekly scheduled cron (which uses fixed known_good defaults;
+    # final training takes ~50 min). Run manually via workflow_dispatch with
+    # run_hyperopt=true for monthly/ad-hoc re-search.
     # ─────────────────────────────────────────────────────────────────────────
     hyperopt:
         runs-on: ubuntu-latest
         timeout-minutes: 355
+        permissions:
+            contents: read
         if: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.run_hyperopt == 'true' }}
 
         steps:

@@ -1,4 +1,4 @@
-.PHONY: up down logs reset seed seed-csv train health shell inspect
+.PHONY: up down logs reset seed train health shell test reset-win
 
 # Default target
 up:
@@ -20,31 +20,23 @@ reset:
 
 # Fetch news + prices from online sources
 seed:
-	docker compose exec backend python -m app.data_manager --fetch
+	docker compose exec api python -m app.data_manager --fetch
 
-# Import CSV files from /data/seed/ directory
-seed-csv:
-	docker compose exec backend python -m app.seed_db
-
-# Run FinBERT scoring + DailySentiment + XGBoost training
+# Run primary 5D TFT-ASRO training
 train:
-	docker compose exec backend python -m app.ai_engine --run-all --target-symbol HG=F
+	docker compose exec worker python -m deep_learning.training.trainer --symbol HG=F
 
 # Health check
 health:
-	docker compose exec backend python -c "import urllib.request, json; r=urllib.request.urlopen('http://localhost:8000/api/health'); print(json.dumps(json.load(r), indent=2))"
+	docker compose exec api python -c "import urllib.request, json; r=urllib.request.urlopen('http://localhost:8000/api/health'); print(json.dumps(json.load(r), indent=2))"
 
-# Open shell in backend container
+# Open shell in API container
 shell:
-	docker compose exec backend /bin/bash
+	docker compose exec api /bin/bash
 
-# Quick DB inspection
-inspect:
-	docker compose exec backend python -m app.inspect_db
-
-# Run tests
+# Run backend unit tests locally
 test:
-	docker compose exec backend pytest -v
+	cd backend && py -3 -m pytest tests/ -v -m "not online"
 
 # Windows-specific reset (PowerShell)
 reset-win:
@@ -52,4 +44,3 @@ reset-win:
 	powershell -Command "if (Test-Path data) { Remove-Item -Recurse -Force data }"
 	powershell -Command "New-Item -ItemType Directory -Force -Path data"
 	docker compose up --build -d
-

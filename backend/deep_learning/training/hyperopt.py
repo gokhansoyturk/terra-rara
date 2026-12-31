@@ -47,11 +47,7 @@ from deep_learning.training.reproducibility import (
     lightning_deterministic_mode,
 )
 
-PROJECT_ROOT = Path(__file__).resolve().parents[3]
-if str(PROJECT_ROOT) not in sys.path:
-    sys.path.insert(0, str(PROJECT_ROOT))
-
-from scripts.hyperopt_diagnostics import (
+from deep_learning.training.hyperopt_diagnostics import (
     best_trial_preflight_check,
     compute_structural_invalidity_report,
     compute_trial_distribution_summary,

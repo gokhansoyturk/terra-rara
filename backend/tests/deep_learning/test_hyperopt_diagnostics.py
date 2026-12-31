@@ -1,4 +1,4 @@
-from scripts.hyperopt_diagnostics import (
+from deep_learning.training.hyperopt_diagnostics import (
     best_trial_preflight_check,
     compute_structural_invalidity_report,
     compute_trial_distribution_summary,

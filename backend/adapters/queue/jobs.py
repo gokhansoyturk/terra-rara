@@ -59,28 +59,3 @@ async def enqueue_pipeline_job(
     except Exception as e:
         logger.error(f"Failed to enqueue pipeline job: {e}")
         raise
-
-
-async def get_job_status(job_id: str) -> Optional[dict]:
-    """
-    Get status of a queued job.
-    
-    Returns:
-        dict with job status or None if not found
-    """
-    try:
-        redis = await create_pool(get_redis_settings())
-        job = await redis.job(job_id)
-        await redis.close()
-        
-        if job is None:
-            return None
-            
-        return {
-            "job_id": job_id,
-            "status": job.status,
-        }
-        
-    except Exception as e:
-        logger.error(f"Failed to get job status: {e}")
-        return None

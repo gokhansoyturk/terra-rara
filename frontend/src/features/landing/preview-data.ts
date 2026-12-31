@@ -1,12 +1,10 @@
 /**
- * Deterministic landing fixtures and verified empirical audit metrics.
+ * Deterministic landing fixtures.
  *
  * Strictly zero network/API calls on `/`. Every illustrative UI fixture is
- * surfaced with an explicit "Illustrative preview" badge, while benchmark
- * figures come directly from README.md and docs/model-architecture.md.
+ * surfaced with an explicit "Illustrative preview" badge.
  */
 
-export type HorizonKey = '5D' | '20D' | '60D' | '120D';
 export type StructuralHorizonKey = '20D' | '60D' | '120D';
 export type TacticalRegimeKey = 'calm' | 'stress';
 export type CuprumMoodKey = 'bull' | 'neutral' | 'bear';
@@ -20,113 +18,7 @@ export interface QuantilePoint {
   q90: number;
 }
 
-export interface HeroHorizonFixture {
-  key: HorizonKey;
-  label: string;
-  engine: string;
-  calibration: string;
-  spot: number;
-  history: number[];
-  forecast: QuantilePoint[];
-  medianReturn: string;
-  band80: string;
-  targetZone: string;
-  invalidation: string;
-  regimeTag: string;
-  regimeTone: 'positive' | 'neutral' | 'copper';
-  drivers: readonly string[];
-}
-
-export const HERO_HORIZONS: Record<HorizonKey, HeroHorizonFixture> = {
-  '5D': {
-    key: '5D',
-    label: '5D Tactical',
-    engine: '3-Seed TFT-ASRO + Chronos-2 (w=0.25)',
-    calibration: 'RSS 7 quantiles · Asymmetric Split CQR',
-    spot: 4.62,
-    history: [4.46, 4.49, 4.48, 4.51, 4.50, 4.54, 4.53, 4.56, 4.55, 4.59, 4.58, 4.62],
-    forecast: [
-      { step: 'T+1', q10: 4.56, q25: 4.59, q50: 4.63, q75: 4.66, q90: 4.70 },
-      { step: 'T+2', q10: 4.54, q25: 4.59, q50: 4.64, q75: 4.69, q90: 4.74 },
-      { step: 'T+3', q10: 4.53, q25: 4.59, q50: 4.65, q75: 4.71, q90: 4.77 },
-      { step: 'T+4', q10: 4.52, q25: 4.59, q50: 4.66, q75: 4.73, q90: 4.79 },
-      { step: 'T+5', q10: 4.53, q25: 4.60, q50: 4.67, q75: 4.74, q90: 4.81 },
-    ],
-    medianReturn: '+1.08%',
-    band80: '[−1.95%, +4.11%]',
-    targetZone: '$4.67 – $4.74',
-    invalidation: '$4.51',
-    regimeTag: 'Constructive Skew',
-    regimeTone: 'positive',
-    drivers: ['HG=F_ret5', 'close_sma_20_ratio', 'theta_5d_prior', 'macro_fair_value_zscore'],
-  },
-  '20D': {
-    key: '20D',
-    label: '20D',
-    engine: 'TabM 50% · LightGBM 20% · RidgeCV 30%',
-    calibration: 'Gated Split-CQR · Leading physical + FX',
-    spot: 4.62,
-    history: [4.38, 4.41, 4.45, 4.42, 4.48, 4.50, 4.47, 4.53, 4.56, 4.54, 4.59, 4.62],
-    forecast: [
-      { step: 'W1', q10: 4.54, q25: 4.59, q50: 4.65, q75: 4.71, q90: 4.76 },
-      { step: 'W2', q10: 4.51, q25: 4.59, q50: 4.68, q75: 4.76, q90: 4.83 },
-      { step: 'W3', q10: 4.49, q25: 4.60, q50: 4.71, q75: 4.81, q90: 4.90 },
-      { step: 'W4', q10: 4.48, q25: 4.61, q50: 4.74, q75: 4.85, q90: 4.96 },
-    ],
-    medianReturn: '+2.60%',
-    band80: '[−3.03%, +7.36%]',
-    targetZone: '$4.74 – $4.85',
-    invalidation: '$4.46',
-    regimeTag: 'Arb-Supported',
-    regimeTone: 'positive',
-    drivers: ['COMEX–LME arb', 'EWY / HG ratio', 'AUDUSD / HG', 'SI / HG'],
-  },
-  '60D': {
-    key: '60D',
-    label: '60D',
-    engine: 'TabM 30% · LightGBM 55% · Theta 15%',
-    calibration: 'Gated Split-CQR · Physical & macro cycle',
-    spot: 4.62,
-    history: [4.22, 4.28, 4.35, 4.31, 4.40, 4.44, 4.39, 4.48, 4.52, 4.55, 4.58, 4.62],
-    forecast: [
-      { step: 'M1', q10: 4.49, q25: 4.59, q50: 4.69, q75: 4.80, q90: 4.90 },
-      { step: 'M2', q10: 4.44, q25: 4.60, q50: 4.76, q75: 4.93, q90: 5.07 },
-      { step: 'M3', q10: 4.41, q25: 4.62, q50: 4.84, q75: 5.06, q90: 5.23 },
-    ],
-    medianReturn: '+4.76%',
-    band80: '[−4.55%, +13.20%]',
-    targetZone: '$4.84 – $5.06',
-    invalidation: '$4.38',
-    regimeTag: 'Tight Inventory',
-    regimeTone: 'copper',
-    drivers: ['LME scarcity', 'Cash–3M (+1)', 'Real yield', 'season_sin'],
-  },
-  '120D': {
-    key: '120D',
-    label: '120D',
-    engine: 'TabM 35% · LightGBM 35% · RidgeCV 30%',
-    calibration: 'Gated Split-CQR · Live OECD SDMX CLI',
-    spot: 4.62,
-    history: [4.08, 4.16, 4.12, 4.25, 4.31, 4.28, 4.39, 4.45, 4.42, 4.51, 4.57, 4.62],
-    forecast: [
-      { step: 'M1', q10: 4.47, q25: 4.59, q50: 4.70, q75: 4.83, q90: 4.95 },
-      { step: 'M2', q10: 4.41, q25: 4.61, q50: 4.79, q75: 4.99, q90: 5.16 },
-      { step: 'M4', q10: 4.35, q25: 4.64, q50: 4.88, q75: 5.16, q90: 5.38 },
-      { step: 'M6', q10: 4.30, q25: 4.67, q50: 4.96, q75: 5.29, q90: 5.53 },
-    ],
-    medianReturn: '+7.36%',
-    band80: '[−6.93%, +19.70%]',
-    targetZone: '$4.96 – $5.29',
-    invalidation: '$4.27',
-    regimeTag: 'Cycle Expansion',
-    regimeTone: 'positive',
-    drivers: ['OECD SDMX CLI', 'Fed liquidity', 'NFCI', 'SMH / EWY'],
-  },
-};
-
-export const HERO_HORIZON_ORDER: readonly HorizonKey[] = ['5D', '20D', '60D', '120D'];
-
-export interface TacticalRegimeFixture {
+interface TacticalRegimeFixture {
   key: TacticalRegimeKey;
   label: string;
   stressBadge: string;
@@ -201,7 +93,7 @@ export const TACTICAL_REGIMES: Record<TacticalRegimeKey, TacticalRegimeFixture> 
   },
 };
 
-export interface CommitteeWeight {
+interface CommitteeWeight {
   model: string;
   weight: number;
   note: string;
@@ -214,7 +106,7 @@ export interface RadarPillarPoint {
   note: string;
 }
 
-export interface StructuralCommitteeFixture {
+interface StructuralCommitteeFixture {
   key: StructuralHorizonKey;
   label: string;
   window: string;
@@ -258,7 +150,7 @@ export const STRUCTURAL_COMMITTEES: Record<StructuralHorizonKey, StructuralCommi
     spreadRole: 'Cash–3M Spread: +1 (tight physical carry)',
     compositeScore: 73,
     radar: [
-      { label: 'Trend Structure', shortLabel: 'Trend', score: 69, note: 'season_sin constructive' },
+      { label: 'Trend Structure', shortLabel: 'Trend', score: 69, note: 'Structural momentum constructive' },
       { label: 'USD & Macro', shortLabel: 'USD/Macro', score: 58, note: 'USD/CNH neutral' },
       { label: 'China Demand', shortLabel: 'China', score: 70, note: 'Grid orders resilient' },
       { label: 'Cross-Asset', shortLabel: 'Cross-Asset', score: 74, note: 'SI / HG breadth firm' },
@@ -288,7 +180,7 @@ export const STRUCTURAL_COMMITTEES: Record<StructuralHorizonKey, StructuralCommi
   },
 };
 
-export interface CuprumStateFixture {
+interface CuprumStateFixture {
   key: CuprumMoodKey;
   label: string;
   assetStem: string;
@@ -361,134 +253,3 @@ export const CUPRUM_STATES: Record<CuprumMoodKey, CuprumStateFixture> = {
 };
 
 export const CUPRUM_MOOD_ORDER: readonly CuprumMoodKey[] = ['bull', 'neutral', 'bear'];
-
-export interface EcosystemAsset {
-  symbol: string;
-  name: string;
-  role: string;
-  change: string;
-  tone: 'up' | 'down';
-  corrHint: string;
-  roleDetail: string;
-}
-
-export const ECOSYSTEM_ASSETS: readonly EcosystemAsset[] = [
-  { symbol: 'HG=F', name: 'COMEX Copper', role: 'Primary target', change: '+1.24%', tone: 'up', corrHint: 'Anchor', roleDetail: 'Weekday-deduplicated futures returns; core forecast target across 5D–120D.' },
-  { symbol: 'FCX', name: 'Freeport-McMoRan', role: 'Miner beta', change: '+1.80%', tone: 'up', corrHint: 'High +', roleDetail: 'High-beta Americas copper producer tracking spot curve and operating leverage.' },
-  { symbol: 'SCCO', name: 'Southern Copper', role: 'Low-cost miner', change: '+0.45%', tone: 'up', corrHint: 'High +', roleDetail: 'Long-reserve pure-play producer reflecting medium-horizon margin expectations.' },
-  { symbol: 'BHP', name: 'BHP Group', role: 'Diversified', change: '−0.62%', tone: 'down', corrHint: 'Mod +', roleDetail: 'Global diversified miner adding China bulk-commodity sentiment context.' },
-  { symbol: 'RIO', name: 'Rio Tinto', role: 'Diversified', change: '+0.91%', tone: 'up', corrHint: 'Mod +', roleDetail: 'Pairs iron-ore & copper exposure across Asian manufacturing cycles.' },
-  { symbol: 'DXY', name: 'US Dollar Index', role: 'Macro FX', change: '−0.34%', tone: 'down', corrHint: 'Inv −', roleDetail: 'Inverse monetary headwind feeding HAR-YZ-Rough stress and macro residuals.' },
-  { symbol: 'CL=F', name: 'WTI Crude', role: 'Energy cost', change: '+0.52%', tone: 'up', corrHint: 'Aux', roleDetail: 'Non-TFT auxiliary input capturing mining energy & industrial inflation shocks.' },
-];
-
-export const VSN_CORE_FOCUS: readonly { feature: string; share: number; group: string }[] = [
-  { feature: 'HG=F_ret5', share: 26, group: 'Momentum' },
-  { feature: 'close_sma_20_ratio', share: 22, group: 'Trend' },
-  { feature: 'macro_fair_value_zscore', share: 20, group: 'Macro Ridge' },
-  { feature: 'theta_5d_prior', share: 18, group: 'Prior' },
-  { feature: 'signed_vol_ratio', share: 14, group: 'Vol-Adj' },
-];
-
-export const PIPELINE_STAGES: readonly { step: string; title: string; detail: string }[] = [
-  { step: '01', title: 'GHA Cron', detail: 'Scheduled ingestion & weekday dedup' },
-  { step: '02', title: 'Arq Worker', detail: 'Features, LLM scoring & inference' },
-  { step: '03', title: 'Quality Gate + HF Hub', detail: 'Zero-leakage replay & revision pin' },
-  { step: '04', title: 'Supabase Snapshot', detail: 'Atomic immutable serving rows' },
-  { step: '05', title: 'FastAPI', detail: 'Read-only snapshot-only HTTP API' },
-];
-
-export const FAIL_OPEN_TIERS: readonly { track: string; chain: readonly string[]; note: string }[] = [
-  {
-    track: 'Foundation Prior',
-    chain: ['Chronos-2 (w=0.25)', 'TFT-ASRO 100%'],
-    note: 'Fails open if unavailable or val checks degrade',
-  },
-  {
-    track: 'Commentary & Catalysts',
-    chain: ['IFM K2-Horizon-375B', 'OpenRouter', 'FinBERT / Rules'],
-    note: 'Zero pipeline stalls during upstream LLM outages',
-  },
-  {
-    track: 'XAI & Calibration',
-    chain: ['Asymmetric CQR', 'Realized Vol 20D'],
-    note: 'Optional /api/explain/{symbol} never blocks serving',
-  },
-];
-
-export interface EvidenceCard {
-  horizon: HorizonKey;
-  title: string;
-  headlineMetric: string;
-  headlineLabel: string;
-  stats: readonly { label: string; value: string }[];
-  verdict: string;
-}
-
-export const EMPIRICAL_EVIDENCE: readonly EvidenceCard[] = [
-  {
-    horizon: '5D',
-    title: 'TFT-ASRO + Chronos-2 + Tactical v8',
-    headlineMetric: '54.2%',
-    headlineLabel: 'DA (57.7% Tactical act)',
-    stats: [
-      { label: '5-Off Net SR', value: '+0.629' },
-      { label: 'Profit Factor', value: '1.54' },
-      { label: 'TinyFalseHit', value: '1.3%' },
-      { label: 'Model Conf.', value: '90% MCS' },
-    ],
-    verdict: '1.33 GB CPU RAM · 0.13 min GHA validation',
-  },
-  {
-    horizon: '20D',
-    title: 'Structural v5 (COMEX–LME Arb)',
-    headlineMetric: '58.6%',
-    headlineLabel: 'Directional Accuracy',
-    stats: [
-      { label: 'NOSh Sharpe', value: '+0.907' },
-      { label: 'Slices Won', value: '17/25 (68%)' },
-      { label: 'Quality Gate', value: '85.6' },
-      { label: 'Warnings', value: '0 warns' },
-    ],
-    verdict: 'NetSh8 +1.13 · PF8 2.38 · MDD8 −12.1%',
-  },
-  {
-    horizon: '60D',
-    title: 'Structural v5 (season_sin, γ=0)',
-    headlineMetric: '58.5%',
-    headlineLabel: 'Directional Accuracy',
-    stats: [
-      { label: 'NOSh Sharpe', value: '+0.495' },
-      { label: 'Weekly Offsets', value: '12/12 +' },
-      { label: '2Y R²', value: '+0.152' },
-      { label: 'Profit Factor', value: '1.74' },
-    ],
-    verdict: 'Live gate 78.3 · 1Y DA 67.3% (R² +0.186)',
-  },
-  {
-    horizon: '120D',
-    title: 'Structural v5 (Live OECD SDMX)',
-    headlineMetric: '59.8%',
-    headlineLabel: 'Directional Accuracy',
-    stats: [
-      { label: 'NOSh Sharpe', value: '+0.493' },
-      { label: 'Profit Factor', value: '3.18' },
-      { label: 'Quality Gate', value: '100.0' },
-      { label: 'OECD CLI', value: '2026-11' },
-    ],
-    verdict: 'Replaced frozen FRED series (2024-01)',
-  },
-];
-
-export const CHRONOS3_AUDIT = {
-  rejected: 'Chronos-3 (156M–1.5B)',
-  status: 'NO-GO',
-  stats: [
-    { label: 'CSCV PBO (S=16)', value: '0.74' },
-    { label: 'Max DSR', value: '≤ 0.18' },
-    { label: 'CPU RAM (VmHWM)', value: '3.63–7.82 GB' },
-    { label: 'Leakage Trap', value: 'max_diff 1.3754' },
-  ],
-  summary:
-    'Rejected after a 17.5-year, 98-variant audit. Default cross_learning=True leaked future batch windows, covariates eroded TFT orthogonality, and CPU footprint risked OOM compared with 120M Chronos-2 (1.33 GB, 90% MCS).',
-} as const;

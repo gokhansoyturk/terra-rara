@@ -61,7 +61,7 @@ function StoryLayer({ progress, index }: { progress: MotionValue<number>; index:
   const local = useTransform(progress, index === 0 ? [0, .17] : index === 1 ? [.22, .5] : [.72, .97], [0, 1]);
   const y = useTransform(local, [0, 1], [18, 0]);
   const Preview = CHAPTERS[index].Preview;
-  return <motion.div className="cm-story-layer" style={{ opacity, y }}><Preview progress={local}/></motion.div>;
+  return <motion.div className="cm-story-layer" style={{ opacity, y }}><Preview/></motion.div>;
 }
 
 function EnhancedStory() {

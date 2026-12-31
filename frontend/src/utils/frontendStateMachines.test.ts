@@ -15,7 +15,6 @@ import { advanceSpeechBubble, createInitialSpeechBubbleState } from '../componen
 import { advanceCuprumSession, INITIAL_CUPRUM_SESSION_STATE } from '../components/CuprumCompanionPanel';
 import { advanceHeatmapPopover, INITIAL_HEATMAP_POPOVER_STATE } from '../features/heatmap/HeatmapPanel';
 import { resolveLogoLoadPhase } from '../features/heatmap/CompanyLogo';
-import { advanceDeferredPanels, INITIAL_DEFERRED_PANELS_STATE } from '../pages/OverviewPage';
 import type { CategoryAnchor } from '../features/heatmap/HeatmapTreemap';
 import type { HeatmapData } from '../features/heatmap/heatmap-layout';
 
@@ -257,34 +256,13 @@ describe('Frontend explicit state machines', () => {
     });
   });
 
-  describe('CompanyLogo & OverviewPage deferred panel machines', () => {
+  describe('CompanyLogo load phase machine', () => {
     it('resolves logo load phase deterministically', () => {
       expect(resolveLogoLoadPhase(null, false, null, null)).toBe('failed');
       expect(resolveLogoLoadPhase('/logos/FCX.png', false, null, null)).toBe('deferred');
       expect(resolveLogoLoadPhase('/logos/FCX.png', true, null, null)).toBe('loading');
       expect(resolveLogoLoadPhase('/logos/FCX.png', true, '/logos/FCX.png', null)).toBe('loaded');
       expect(resolveLogoLoadPhase('/logos/FCX.png', true, '/logos/FCX.png', '/logos/FCX.png')).toBe('failed');
-    });
-
-    it('transitions deferred panels monotonically to revealed', () => {
-      const next = advanceDeferredPanels(INITIAL_DEFERRED_PANELS_STATE, {
-        type: 'reveal',
-        key: 'map',
-      });
-      expect(next).toEqual({
-        companion: false,
-        news: false,
-        map: true,
-      });
-      expect(advanceDeferredPanels(next, { type: 'reveal', key: 'map' })).toBe(next);
-
-      const all = advanceDeferredPanels(next, { type: 'reveal-all' });
-      expect(all).toEqual({
-        companion: true,
-        news: true,
-        map: true,
-      });
-      expect(advanceDeferredPanels(all, { type: 'reveal-all' })).toBe(all);
     });
   });
 });

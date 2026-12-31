@@ -5,7 +5,7 @@ import { chromium } from 'playwright';
 
 const scriptDirectory = dirname(fileURLToPath(import.meta.url));
 const brandDirectory = resolve(scriptDirectory, '../public/brand');
-const fontPath = resolve(brandDirectory, '../fonts/geist-sans-v1.7.2.woff2');
+const fontPath = resolve(scriptDirectory, 'assets/geist-sans-v1.7.2.woff2');
 const geometryPath = resolve(scriptDirectory, '../src/components/ui/brand-mark-geometry.json');
 
 function vectorAssets({ starPath, compactStarPath }) {

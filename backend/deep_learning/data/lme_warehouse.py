@@ -112,76 +112,6 @@ def load_lme_from_db(
 # Data fetching
 # ---------------------------------------------------------------------------
 
-def fetch_lme_from_nasdaq(
-    api_key: str,
-    start_date: Optional[str] = None,
-    end_date: Optional[str] = None,
-) -> pd.DataFrame:
-    """
-    Fetch LME copper warehouse stock data from Nasdaq Data Link.
-
-    Returns a DataFrame with columns:
-        date, total_stock_tonnes, cancelled_warrants_tonnes,
-        on_warrant_tonnes, cancelled_ratio
-    """
-    try:
-        import nasdaqdatalink
-    except ImportError:
-        try:
-            import quandl as nasdaqdatalink
-        except ImportError:
-            logger.error("Neither nasdaqdatalink nor quandl package installed")
-            return pd.DataFrame()
-
-    nasdaqdatalink.ApiConfig.api_key = api_key
-
-    try:
-        df = nasdaqdatalink.get(
-            "LME/PR_CU",
-            start_date=start_date,
-            end_date=end_date,
-        )
-    except Exception as exc:
-        logger.warning("Nasdaq Data Link fetch failed: %s", exc)
-        return pd.DataFrame()
-
-    if df.empty:
-        return df
-
-    df = df.reset_index()
-    col_map = {}
-    for c in df.columns:
-        cl = c.lower()
-        if "date" in cl:
-            col_map[c] = "date"
-        elif "stock" in cl or "total" in cl:
-            col_map[c] = "total_stock_tonnes"
-        elif "cancel" in cl:
-            col_map[c] = "cancelled_warrants_tonnes"
-
-    df = df.rename(columns=col_map)
-
-    if "date" not in df.columns:
-        df["date"] = df.index
-
-    df["date"] = pd.to_datetime(df["date"]).dt.tz_localize(None)
-    df = df.set_index("date").sort_index()
-
-    if "total_stock_tonnes" not in df.columns:
-        if len(df.columns) >= 1:
-            df = df.rename(columns={df.columns[0]: "total_stock_tonnes"})
-
-    if "cancelled_warrants_tonnes" in df.columns and "total_stock_tonnes" in df.columns:
-        df["on_warrant_tonnes"] = df["total_stock_tonnes"] - df["cancelled_warrants_tonnes"]
-        stock = df["total_stock_tonnes"].replace(0, np.nan)
-        df["cancelled_ratio"] = df["cancelled_warrants_tonnes"] / stock
-    else:
-        for col in ["cancelled_warrants_tonnes", "on_warrant_tonnes", "cancelled_ratio"]:
-            if col not in df.columns:
-                df[col] = np.nan
-
-    return df
-
 
 def fetch_lme_from_westmetall(
     start_date: Optional[str] = None,
@@ -275,9 +205,9 @@ def fetch_lme_data(
     """
     Unified LME data loader with automatic source selection.
 
-    Checks ``lme_warehouse_data`` in DB first, then Nasdaq Data Link if
-    configured, and optionally the public Westmetall LME daily table when
-    ``allow_public_web=True``. Returns an empty DataFrame otherwise.
+    Checks ``lme_warehouse_data`` in DB first, and optionally the public
+    Westmetall LME daily table when ``allow_public_web=True``. Returns an
+    empty DataFrame otherwise.
     """
     if cfg is None:
         cfg = get_tft_config().lme
@@ -286,14 +216,6 @@ def fetch_lme_data(
     if not db_df.empty:
         logger.info("Loaded %d LME records from lme_warehouse_data DB table", len(db_df))
         return db_df
-
-    api_key = os.environ.get(cfg.nasdaq_api_key_env, "")
-
-    if api_key:
-        df = fetch_lme_from_nasdaq(api_key, start_date=start_date, end_date=end_date)
-        if not df.empty:
-            logger.info("Loaded %d LME records from Nasdaq Data Link", len(df))
-            return df
 
     if allow_public_web:
         df = fetch_lme_from_westmetall(start_date=start_date, end_date=end_date)

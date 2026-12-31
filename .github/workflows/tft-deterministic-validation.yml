@@ -1,5 +1,9 @@
 name: "Validation: 5D Chronos-2 + TFT Deterministic Replay"
 
+permissions:
+  contents: read
+  actions: read
+
 on:
   workflow_dispatch:
     inputs:
@@ -23,6 +27,10 @@ env:
   MODEL_DIR: /tmp/models
   PYTHONHASHSEED: "42"
   HF_XET_HIGH_PERFORMANCE: "1"
+
+concurrency:
+  group: tft-deterministic-validation
+  cancel-in-progress: false
   CUBLAS_WORKSPACE_CONFIG: ":4096:8"
   OMP_NUM_THREADS: "1"
   MKL_NUM_THREADS: "1"
@@ -143,7 +151,7 @@ jobs:
             echo ""
             if [ -f /tmp/models/tft/tft_metadata.json ]; then
               echo '```json'
-              jq '.test_metrics | {weekly_sample_count, weekly_directional_accuracy, weekly_sharpe_ratio_hac, weekly_mae_vs_naive_zero, weekly_magnitude_ratio, weekly_pi80_coverage, weekly_crps_skill, weekly_ccc, weekly_real_hit_40, weekly_tiny_false_hit_rate}' /tmp/models/tft/tft_metadata.json || true
+              jq '.test_metrics | {weekly_sample_count, weekly_directional_accuracy, weekly_sharpe_ratio_hac, weekly_mae_vs_naive_zero, weekly_magnitude_ratio, weekly_pi80_coverage, weekly_crps_skill, weekly_winkler_skill, weekly_mz_beta, weekly_pt_p, weekly_cw_p, weekly_dv_capture_share, weekly_dv_tiny_illusion_share, weekly_dv_overshoot_share, weekly_auc_cap, weekly_fz0_loss_05}' /tmp/models/tft/tft_metadata.json || true
               echo '```'
             else
               echo "_No tft_metadata.json produced._"

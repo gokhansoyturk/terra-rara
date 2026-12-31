@@ -1,5 +1,8 @@
 name: "CD: Deploy Backend to HF Space"
 
+permissions:
+  contents: read
+
 on:
   workflow_run:
     workflows: ["CI: Tests & Security Audit"]
@@ -23,9 +26,30 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
         with:
-          fetch-depth: 1
+          fetch-depth: 2
+
+      - name: Check whether backend changed
+        id: changes
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "sync=true" >> "$GITHUB_OUTPUT"
+            echo "Manual dispatch — forcing Space sync."
+          elif git rev-parse --verify HEAD~1 >/dev/null 2>&1; then
+            CHANGED=$(git diff --name-only HEAD~1 HEAD -- backend/ .github/workflows/hf-sync.yml || true)
+            if [ -n "$CHANGED" ]; then
+              echo "sync=true" >> "$GITHUB_OUTPUT"
+              echo "Backend changes detected:"
+              echo "$CHANGED"
+            else
+              echo "sync=false" >> "$GITHUB_OUTPUT"
+              echo "No backend changes in latest commit — skipping HF Space rebuild."
+            fi
+          else
+            echo "sync=true" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Check token exists
+        if: steps.changes.outputs.sync == 'true'
         run: |
           if [ -z "$HF_TOKEN" ]; then
             echo "HF_TOKEN secret is not set"
@@ -34,9 +58,11 @@ jobs:
           echo "HF_TOKEN secret is configured"
 
       - name: Install huggingface_hub with Xet high performance
+        if: steps.changes.outputs.sync == 'true'
         run: pip install huggingface_hub
 
       - name: Prepare files for upload
+        if: steps.changes.outputs.sync == 'true'
         run: |
           mkdir -p backend/data/models
           if [ -d "data/models" ]; then
@@ -49,6 +75,7 @@ jobs:
           mkdir -p backend/data/models/tft
 
       - name: Upload backend to Space
+        if: steps.changes.outputs.sync == 'true'
         run: |
           cd backend
           python -c "
@@ -79,9 +106,15 @@ jobs:
       - name: Write deployment summary
         run: |
           {
-            echo "### Hugging Face Space Sync Complete"
-            echo ""
-            echo "- **Target Space:** \`ifieryarrows/copper-mind\`"
-            echo "- **Trigger:** \`${{ github.event_name }}\` · **Commit:** \`${{ github.sha }}\`"
-            echo "- **Next:** Once the Space finishes building and reaches \`Running\`, trigger **Pipeline: Daily Forecast & Sentiment Refresh** if you want an immediate snapshot refresh before the next scheduled run."
+            if [ "${{ steps.changes.outputs.sync }}" = "true" ]; then
+              echo "### Hugging Face Space Sync Complete"
+              echo ""
+              echo "- **Target Space:** \`ifieryarrows/copper-mind\`"
+              echo "- **Trigger:** \`${{ github.event_name }}\` · **Commit:** \`${{ github.sha }}\`"
+              echo "- **Next:** Once the Space finishes building and reaches \`Running\`, trigger **Pipeline: Daily Forecast & Sentiment Refresh** if you want an immediate snapshot refresh before the next scheduled run."
+            else
+              echo "### Hugging Face Space Sync Skipped"
+              echo ""
+              echo "- No files under \`backend/\` changed in \`${{ github.sha }}\`; skipped unnecessary rebuild."
+            fi
           } >> "$GITHUB_STEP_SUMMARY"
