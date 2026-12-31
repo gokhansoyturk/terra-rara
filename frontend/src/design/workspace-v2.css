@@ -1721,69 +1721,48 @@
   color: var(--cm-muted);
 }
 
-.cm-lt-status-row {
+.cm-lt-origin-row {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 0.4rem;
-  margin-bottom: 0.5rem;
+  margin-top: 0.5rem;
 }
 
-.cm-lt-status-pill {
+.cm-lt-origin-badge {
   display: inline-flex;
   align-items: center;
-  gap: 0.3rem;
-  padding: 0.16rem 0.55rem;
-  border-radius: 999px;
-  font-size: 0.72rem;
-  font-weight: 600;
-  letter-spacing: 0.01em;
+  gap: 0.35rem;
+  padding: 0.18rem 0.55rem;
+  border-radius: 6px;
+  font-size: 0.74rem;
+  color: var(--cm-muted);
+  background: color-mix(in srgb, var(--cm-surface) 92%, transparent);
   border: 1px solid var(--cm-border);
 }
 
-.cm-lt-status-pill--bull {
-  color: var(--cm-positive);
-  background: color-mix(in srgb, var(--cm-positive) 13%, transparent);
-  border-color: color-mix(in srgb, var(--cm-positive) 42%, transparent);
+.cm-lt-origin-badge strong {
+  color: var(--cm-text);
+  font-weight: 600;
 }
 
-.cm-lt-status-pill--bear {
-  color: var(--cm-negative);
-  background: color-mix(in srgb, var(--cm-negative) 13%, transparent);
-  border-color: color-mix(in srgb, var(--cm-negative) 42%, transparent);
-}
-
-.cm-lt-status-pill--hold {
-  color: var(--cm-forecast);
-  background: color-mix(in srgb, var(--cm-forecast) 13%, transparent);
-  border-color: color-mix(in srgb, var(--cm-forecast) 42%, transparent);
+.cm-lt-origin-badge__date {
+  font-family: var(--cm-font-mono);
+  font-size: 0.68rem;
+  color: var(--cm-muted);
 }
 
 .cm-lt-transition-chip {
   display: inline-flex;
   align-items: center;
   gap: 0.3rem;
-  padding: 0.14rem 0.5rem;
+  padding: 0.18rem 0.52rem;
   border-radius: 6px;
   font-size: 0.72rem;
   font-weight: 500;
   color: var(--cm-muted);
-  background: color-mix(in srgb, var(--cm-surface) 88%, transparent);
-  border: 1px solid var(--cm-border);
-}
-
-.cm-lt-hold-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.4rem;
-  margin-top: 0.45rem;
-  padding: 0.2rem 0.6rem;
-  border-radius: 6px;
-  font-size: 0.78rem;
-  font-weight: 560;
-  color: var(--cm-forecast);
-  background: color-mix(in srgb, var(--cm-forecast) 11%, transparent);
-  border: 1px solid color-mix(in srgb, var(--cm-forecast) 34%, transparent);
+  background: color-mix(in srgb, var(--cm-forecast) 10%, transparent);
+  border: 1px solid color-mix(in srgb, var(--cm-forecast) 32%, transparent);
 }
 
 .cm-macro-headline-row {
@@ -1800,14 +1779,6 @@
   line-height: 1.1;
 }
 
-.cm-lt-median-prefix {
-  font-size: 0.72rem;
-  font-weight: 560;
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
-  color: var(--cm-muted);
-}
-
 .cm-macro-zone-sub {
   font-size: 0.84rem;
   font-weight: 560;
@@ -1818,7 +1789,7 @@
   display: flex;
   flex-wrap: wrap;
   gap: 0.2rem 0.45rem;
-  font-size: 0.76rem;
+  font-size: 0.75rem;
   color: var(--cm-muted);
 }
 

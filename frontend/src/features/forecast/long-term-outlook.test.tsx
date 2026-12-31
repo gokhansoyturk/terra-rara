@@ -574,7 +574,8 @@ describe('LongTermOutlookPanel', () => {
     expect(screen.getByTestId('lt-target-price')).toHaveTextContent('$5.20');
     expect(screen.getByTestId('lt-expected-move')).toHaveTextContent('+2.36%');
     expect(screen.getByTestId('lt-hold-zone')).toHaveTextContent(/Hold Zone.*\$4\.88 – \$5\.52/);
-    expect(screen.getByTestId('lt-transition-chip')).toHaveTextContent('Bull ($4.55) → Neu ($5.08)');
+    expect(screen.getByTestId('lt-origin-anchor')).toHaveTextContent(/Forecast from.*\$5\.08.*2026-11-20/);
+    expect(screen.getByTestId('lt-transition-chip')).toHaveTextContent('Prev $4.55 (Bull) → $5.08 (Neu)');
     expect(screen.getByTestId('lt-price-ladder')).toBeVisible();
     expect(screen.getByTestId('lt-ghost-pin')).toBeInTheDocument();
   });
