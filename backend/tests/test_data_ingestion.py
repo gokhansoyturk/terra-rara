@@ -369,3 +369,140 @@ class TestPriceIngestionExchangeAndBackfill:
                 assert (datetime.now(timezone.utc) - observed_starts["2899.HK"]).days >= 1820
         finally:
             engine.dispose()
+
+    def test_fetch_symbol_with_retry_recovers_empty_narrow_futures_window(self, monkeypatch):
+        import pandas as pd
+        from app import data_manager
+
+        calls = []
+
+        class FakeTicker:
+            def __init__(self, symbol):
+                self.symbol = symbol
+
+            def history(self, **kwargs):
+                calls.append(kwargs)
+                if kwargs.get("start") == "2026-12-26":
+                    return pd.DataFrame()
+                if kwargs.get("start") == "2026-12-05":
+                    return pd.DataFrame(
+                        {"Close": [5.4325, 5.9815]},
+                        index=pd.to_datetime(["2026-12-30", "2026-12-31"]),
+                    )
+                return pd.DataFrame()
+
+        monkeypatch.setattr(data_manager.yf, "Ticker", FakeTicker)
+        monkeypatch.setattr(data_manager, "_ensure_yf_tz_cache", lambda: None)
+
+        df = data_manager.fetch_symbol_with_retry(
+            "HG=F",
+            datetime(2026, 12, 26, tzinfo=timezone.utc),
+            datetime(2027, 1, 1, tzinfo=timezone.utc),
+        )
+        assert list(df.index.strftime("%Y-%m-%d")) == ["2026-12-30", "2026-12-31"]
+        assert calls[0]["start"] == "2026-12-26"
+        assert calls[1]["start"] == "2026-12-05"
+
+    def test_fetch_symbol_with_retry_falls_back_to_1mo_period_if_widened_empty(self, monkeypatch):
+        import pandas as pd
+        from app import data_manager
+
+        calls = []
+
+        class FakeTicker:
+            def __init__(self, symbol):
+                self.symbol = symbol
+
+            def history(self, **kwargs):
+                calls.append(kwargs)
+                if kwargs.get("period") == "1mo":
+                    return pd.DataFrame(
+                        {"Close": [5.9815]},
+                        index=pd.to_datetime(["2026-12-31"]),
+                    )
+                return pd.DataFrame()
+
+        monkeypatch.setattr(data_manager.yf, "Ticker", FakeTicker)
+        monkeypatch.setattr(data_manager, "_ensure_yf_tz_cache", lambda: None)
+
+        df = data_manager.fetch_symbol_with_retry(
+            "HG=F",
+            datetime(2026, 12, 26, tzinfo=timezone.utc),
+            datetime(2027, 1, 1, tzinfo=timezone.utc),
+        )
+        assert len(df) == 1
+        assert calls[-1]["period"] == "1mo"
+
+    def test_ingest_prices_uses_14d_overlap_and_exclusive_end_plus_one(self, monkeypatch):
+        import pandas as pd
+        from types import SimpleNamespace
+        from sqlalchemy import create_engine
+        from sqlalchemy.orm import sessionmaker
+        from app import data_manager
+        from app.models import Base, PriceBar
+
+        engine = create_engine("sqlite:///:memory:")
+        Base.metadata.create_all(engine)
+        Session = sessionmaker(bind=engine)
+        observed = {}
+
+        def fake_fetch(symbol, s_date, e_date):
+            observed[symbol] = (s_date, e_date)
+            return pd.DataFrame(
+                {"Open": [5.5], "High": [6.0], "Low": [5.4], "Close": [5.98], "Adj Close": [5.98], "Volume": [100.0]},
+                index=pd.to_datetime(["2026-12-31T05:00:00Z"]),
+            )
+
+        fake_settings = SimpleNamespace(
+            symbols_list=["HG=F"],
+            training_symbols=["HG=F"],
+            lookback_days=365,
+            tft_enabled=False,
+        )
+        monkeypatch.setattr(data_manager, "get_settings", lambda: fake_settings)
+        monkeypatch.setattr(data_manager, "get_db_type", lambda: "sqlite")
+        monkeypatch.setattr(data_manager, "_ensure_yf_tz_cache", lambda: None)
+        monkeypatch.setattr(data_manager, "fetch_symbol_with_retry", fake_fetch)
+
+        try:
+            with Session() as session:
+                latest_dt = datetime.now(timezone.utc) - timedelta(days=2)
+                session.add(
+                    PriceBar(
+                        symbol="HG=F",
+                        date=latest_dt - timedelta(days=60),
+                        close=5.0,
+                    )
+                )
+                session.add(
+                    PriceBar(
+                        symbol="HG=F",
+                        date=latest_dt,
+                        close=5.38,
+                    )
+                )
+                session.commit()
+
+                now_before = datetime.now(timezone.utc)
+                data_manager.ingest_prices(session)
+                s_date, e_date = observed["HG=F"]
+                assert (latest_dt - s_date).total_seconds() >= 14 * 86400 - 1
+                assert (e_date - now_before).total_seconds() >= 86400 - 5
+        finally:
+            engine.dispose()
+
+    def test_evaluate_pipeline_result_marks_target_price_error_degraded(self):
+        from worker.tasks import evaluate_pipeline_result
+
+        critical, state, msg = evaluate_pipeline_result(
+            {
+                "tft_snapshot_generated": True,
+                "news_raw_inserted": 5,
+                "news_processed_inserted": 5,
+                "target_price_error": "no_data",
+            },
+            train_model=False,
+        )
+        assert critical == {}
+        assert state == "degraded"
+        assert "no_data" in (msg or "")

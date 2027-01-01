@@ -281,6 +281,95 @@ def test_commentary_validator_and_prompt_honesty():
     assert "model hedefi" not in " ".join(fb_tr["opportunities"]).lower()
     assert "%80 salınım bandı" in " ".join(fb_tr["opportunities"])
 
+    # Directional routing: bullish supply disruption -> opportunities; bearish LT & catalyst -> risks;
+    # news_count=171 must NOT be framed as a sample-size limitation.
+    fb_routed = commentary_module._build_turkish_fallback_translation(
+        current_price=5.98,
+        baseline_price=5.49,
+        predicted_price=5.55,
+        predicted_return=0.011,
+        sentiment_index=0.42,
+        sentiment_label="Bullish",
+        news_count=171,
+        tft_summary={"primary_forecast_return": 0.011},
+        long_term_summary={
+            "horizons": {
+                "20D": {"stance": "BEARISH"},
+                "60D": {"stance": "NEUTRAL"},
+                "120D": {"stance": "BEARISH"},
+            }
+        },
+        catalyst_summary={
+            "status": "ACTIVE",
+            "dominant_cluster": {
+                "event_type": "supply_disruption",
+                "label": "Arz Kesintisi",
+                "direction": "BULLISH",
+            },
+        },
+    )
+    opp_text = " ".join(fb_routed["opportunities"])
+    risk_text = " ".join(fb_routed["risks"])
+    assert "boğa yönlü Arz Kesintisi" in opp_text
+    assert "Arz Kesintisi" not in risk_text
+    assert "20D, 120D vadeleri ayı" in risk_text
+    assert "20D" not in opp_text and "120D" not in opp_text
+    assert "171 haber" not in risk_text
+
+    # Bearish catalyst routes to risks, and small sample (<20) triggers narrow-sample caution
+    fb_bear_cat = commentary_module._build_turkish_fallback_translation(
+        current_price=5.0,
+        baseline_price=5.0,
+        predicted_price=4.9,
+        predicted_return=-0.02,
+        sentiment_index=-0.35,
+        sentiment_label="Bearish",
+        news_count=12,
+        catalyst_summary={
+            "status": "ACTIVE",
+            "dominant_cluster": {
+                "event_type": "demand_shock",
+                "label": "Talep Daralması",
+                "direction": "BEARISH",
+            },
+        },
+    )
+    assert "ayı yönlü Talep Daralması" in " ".join(fb_bear_cat["risks"])
+    assert "Talep Daralması" not in " ".join(fb_bear_cat["opportunities"])
+    assert "12 haber" in " ".join(fb_bear_cat["risks"])
+
+    # Verify LLM prompt text enforces strict RISKS vs OPPORTUNITIES separation
+    captured_prompts = []
+
+    async def fake_ifm_chat(messages, **_kwargs):
+        captured_prompts.append(messages[-1]["content"])
+        raise RuntimeError("abort_after_capture")
+
+    import asyncio
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(commentary_module, "get_configured_ifm_key", lambda _s: "fake-key")
+        mp.setattr("app.ifm_client.create_ifm_chat_completion", fake_ifm_chat)
+        mp.setattr(commentary_module, "get_configured_gemini_key", lambda _s: None)
+        mp.setattr(commentary_module, "get_configured_api_keys", lambda _s: [])
+        asyncio.run(
+            commentary_module._generate_commentary_and_stance(
+                current_price=5.98,
+                baseline_price=5.49,
+                predicted_price=5.55,
+                predicted_return=0.011,
+                sentiment_index=0.42,
+                sentiment_label="Bullish",
+                top_influencers=[],
+                news_count=171,
+            )
+        )
+    assert len(captured_prompts) == 1
+    p = captured_prompts[0]
+    assert "Strict separation & zero duplication" in p
+    assert "ONLY cite news count as a reliability limitation when news_count < 20" in p
+    assert "NEVER cite raw neutral encoder attention/focus weights" in p
+
     # Validator rejects raw field leaks and out-of-band dollar hallucination
     with pytest.raises(ValueError, match="leaked internal field"):
         commentary_module._validate_commentary_output(

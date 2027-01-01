@@ -139,6 +139,8 @@ class LongTermHorizonPreviousState(BaseModel):
     as_of_date: Optional[str] = None
     reference_price: float
     target_price_q50: Optional[float] = None
+    price_q25: Optional[float] = None
+    price_q75: Optional[float] = None
     stance: StanceType
     institutional_rating: Optional[InstitutionalRatingType] = None
     signal_active: Optional[bool] = None

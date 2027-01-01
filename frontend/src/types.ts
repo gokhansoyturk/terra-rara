@@ -606,6 +606,8 @@ export interface LongTermHorizonPreviousState {
   as_of_date?: string | null;
   reference_price: number;
   target_price_q50?: number | null;
+  price_q25?: number | null;
+  price_q75?: number | null;
   stance: LongTermStance;
   institutional_rating?: LongTermInstitutionalRating | null;
   signal_active?: boolean | null;

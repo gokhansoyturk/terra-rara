@@ -466,6 +466,11 @@ def ingest_news(session: Session) -> dict:
 # Price Ingestion
 # =============================================================================
 
+# Wide incremental overlap avoids Yahoo Finance continuous-futures empty responses
+# on narrow weekend-starting windows (e.g. HG=F start=2026-12-26 -> 2027-01-01).
+PRICE_INCREMENTAL_OVERLAP_DAYS = 14
+
+
 def fetch_symbol_with_retry(symbol: str, start_date, end_date, max_retries: int = 3, retry_delay: float = 2.0):
     """
     Fetch price data for a symbol with retry on rate limit.
@@ -493,6 +498,28 @@ def fetch_symbol_with_retry(symbol: str, start_date, end_date, max_retries: int 
                 interval="1d",
                 auto_adjust=False,
             )
+            if (df is None or df.empty) and (end_date - start_date).days <= 45:
+                logger.warning(
+                    "%s: empty short-window fetch (%s -> %s); retrying with widened window",
+                    symbol,
+                    start_date.strftime("%Y-%m-%d"),
+                    end_date.strftime("%Y-%m-%d"),
+                )
+                widened_start = start_date - timedelta(days=21)
+                df = ticker.history(
+                    start=widened_start.strftime("%Y-%m-%d"),
+                    end=end_date.strftime("%Y-%m-%d"),
+                    interval="1d",
+                    auto_adjust=False,
+                )
+                if df is None or df.empty:
+                    df = ticker.history(
+                        period="1mo",
+                        interval="1d",
+                        auto_adjust=False,
+                    )
+                if df is not None and not df.empty:
+                    logger.info("%s: recovered %d bars via widened window fallback", symbol, len(df))
             return df
         except Exception as e:
             error_msg = str(e).lower()
@@ -584,12 +611,14 @@ def ingest_prices(session: Session, *, lookback_days: Optional[int] = None) -> d
         except Exception:
             pass
 
-    # Full lookback range (used for first-time fetches and historical backfills)
-    end_date = datetime.now(timezone.utc)
-    full_start_date = end_date - timedelta(days=effective_lookback)
+    # Full lookback range (used for first-time fetches and historical backfills).
+    # Add +1 day because Yahoo Finance treats `end` as exclusive for daily bars.
+    now_utc = datetime.now(timezone.utc)
+    end_date = now_utc + timedelta(days=1)
+    full_start_date = now_utc - timedelta(days=effective_lookback)
     
-    # Overlap buffer: re-fetch last 3 days to catch any corrections/adjustments
-    OVERLAP_DAYS = 3
+    # Overlap buffer: re-fetch last 14 days to catch corrections and avoid empty narrow futures slices
+    OVERLAP_DAYS = PRICE_INCREMENTAL_OVERLAP_DAYS
     
     from app.price_utils import (
         earliest_finite_price_dates,

@@ -2046,14 +2046,16 @@ Return valid JSON with keys "stance", "headline", "cuprum_daily", and "commentar
 **commentary**: Must be a single formatted string (NOT a nested JSON object or dict) structured as a concise institutional commodities-research desk brief (Reuters/desk tone — reserve Cuprum's persona strictly for `cuprum_daily`):
 
 RISKS (3 factors):
-• [Max 12–15 words, single sentence, include >=1 observable metric (volatility percentile, catalyst severity, macro pillar score, LME spread, or news count) — NO 5D point-return forecast]
-• [Technical, sentiment, or positioning friction visible in inputs; max 12–15 words + 1 observable metric]
-• [External dependency or market limitation affecting reliability; max 12–15 words + 1 observable metric]
+• [Max 12–15 words, single sentence — primary adverse drag: bearish macro/financial score, bearish 20D/60D/120D structural committee, bearish demand/policy catalyst, or strong USD/real-yield headwind; include >=1 observable metric; NO 5D point-return forecast]
+• [Volatility/tail stress OR crowding/event-gap reversal risk; max 12–15 words + >=1 observable metric. Do NOT list a bullish supply disruption as a risk merely because it is bullish; only cite one here if explicitly framed as two-way event-gap or crowded-long unwind risk if the disruption resolves, and NEVER repeat a catalyst already highlighted in OPPORTUNITIES]
+• [Model-family divergence (neural TFT vs. Ridge vs. Chronos-2 disagreement, elevated volatility-branch weight) or genuine data fragility; max 12–15 words + >=1 observable metric. ONLY cite news count as a reliability limitation when news_count < 20; never describe a large news volume (e.g. 50+ or 170+ articles) as a limitation]
 
 OPPORTUNITIES (3 factors):
-• [Max 12–15 words, single sentence, include >=1 observable metric (driver weight, catalyst count, pillar score, surge odds, or spread) — NO 5D point-return forecast]
-• [Favorable technical, sentiment, or positioning signal; max 12–15 words + 1 observable metric]
-• [Asymmetric setup or selective support if present — only claim upside asymmetry when upside genuinely exceeds downside; max 12–15 words + 1 observable metric]
+• [Max 12–15 words, single sentence — active BULLISH physical catalyst (supply disruption / warehouse draw) or positive physical LME spread support (with source count, severity, or score); include >=1 observable metric; NO 5D point-return forecast]
+• [Constructive macro/cross-asset tailwind or supportive model-family alignment; max 12–15 words + >=1 observable metric. NEVER cite raw neutral encoder attention/focus weights (e.g., "encoder focus is 29% on FX") as an opportunity unless tied to a concrete supportive directional tailwind]
+• [Favorable risk budget, cooling volatility, genuine upside asymmetry (only when upside exceeds downside), or disciplined two-sided selective positioning in a Hold Zone; max 12–15 words + >=1 observable metric]
+
+Strict separation & zero duplication: every theme belongs in EITHER RISKS or OPPORTUNITIES — never repeat the same catalyst (such as a supply-disruption shock) across both columns.
 
 SYNTHESIS:
 [3–4 crisp, substantive institutional English sentences (~75–110 words, 450–680 chars; do NOT repeat the headline verbatim). Cover four distinct analytical layers cleanly in order: (1) near-term 5D dominant encoder drivers, physical Catalyst Radar cluster/crowding, and financial vs. physical LME balance; (2) backstage 5D model-family mechanics (neural TFT vs. volatility-regime Ridge branch vs. Chronos-2 agreement or divergence and what it means for conviction); (3) alignment or tension between the 5D posture and the 20D/60D/120D structural committee + 5-pillar macro scorecard (and key macro invalidation/breakout trigger); (4) trailing vs. forward volatility regime (elevated yet cooling vs. accelerating shock/surge odds) and practical risk posture. NO metaphors ("wires", "coils", "forge", "bellows", "heat", "cold tide", "tape"). NEVER state how much copper is predicted to rise or fall — no predicted % returns, no predicted-vs-live gap %, no dollar price targets.]
@@ -2453,13 +2455,49 @@ def _build_turkish_fallback_translation(
     has_tft = isinstance(tft_summary, dict) and bool(tft_summary)
     horizon_tr = "5 günlük görünümde" if has_tft else "kısa vadede"
 
-    risks = [
+    risks: list[str] = [
         f"Model {horizon_tr} {direction_tr} belirsizlik işaret ediyor (%{ret_pct}).",
-        f"Haber duyarlılığı {sent_tr} (endeks: {_fmt_tr_num(sentiment_index, 2)}).",
-        f"Duyarlılık özeti son pencerede {int(news_count)} habere dayanıyor.",
     ]
-
     opportunities: list[str] = []
+
+    if isinstance(long_term_summary, dict) and isinstance(long_term_summary.get("horizons"), dict):
+        bull_lt: list[str] = []
+        bear_lt: list[str] = []
+        for hk in ("20D", "60D", "120D"):
+            h_item = long_term_summary["horizons"].get(hk)
+            if not isinstance(h_item, dict):
+                continue
+            h_stance = str(h_item.get("stance") or "NEUTRAL").upper()
+            if h_stance == "BULLISH":
+                bull_lt.append(hk)
+            elif h_stance == "BEARISH":
+                bear_lt.append(hk)
+        if bear_lt:
+            risks.append(f"Uzun vade komitesinde {', '.join(bear_lt)} vadeleri ayı görünümünde.")
+        if bull_lt:
+            opportunities.append(f"Uzun vade komitesinde {', '.join(bull_lt)} vadeleri boğa görünümünde.")
+
+    cat_neutral_note = ""
+    if isinstance(catalyst_summary, dict) and isinstance(catalyst_summary.get("dominant_cluster"), dict):
+        dom = catalyst_summary["dominant_cluster"]
+        status_tr = str(catalyst_summary.get("status") or "QUIET").upper()
+        cat_label = dom.get("label") or dom.get("event_type")
+        cat_dir = str(dom.get("direction") or "NEUTRAL").upper()
+        if cat_dir == "BULLISH":
+            opportunities.append(f"Katalizör radarı ({status_tr}): boğa yönlü {cat_label}.")
+        elif cat_dir == "BEARISH":
+            risks.append(f"Katalizör radarı ({status_tr}): ayı yönlü {cat_label}.")
+        elif cat_label:
+            cat_neutral_note = f" Katalizör radarı ({status_tr}): {cat_label} (nötr)."
+
+    if isinstance(sentiment_context, dict) and sentiment_context.get("contrarian_caution"):
+        risks.append(f"Duyarlılık yığılması uyarısı ({sentiment_context.get('crowding_regime')}).")
+
+    if int(news_count) < 20:
+        risks.append(f"Duyarlılık özeti dar bir haber örneklemine dayanıyor ({int(news_count)} haber).")
+
+    risks.append(f"Haber duyarlılığı {sent_tr} (endeks: {_fmt_tr_num(sentiment_index, 2)}).")
+
     if has_tft:
         if baseline_price is not None:
             price_line = (
@@ -2476,7 +2514,7 @@ def _build_turkish_fallback_translation(
                 "Geçerli referans kapanış bulunamadı; 5 günlük görünüm tek bir dolar hedefi "
                 "yerine kalibre edilmiş %80 getiri bandı üzerinden okunmalıdır."
             )
-        opportunities.append(price_line)
+        opportunities.insert(0, price_line)
     elif predicted_price is not None and baseline_price is not None:
         price_line = (
             f"Referans fiyat ${_fmt_tr_num(baseline_price, 4)} üzerinden model hedefi ${_fmt_tr_num(predicted_price, 4)}"
@@ -2486,35 +2524,15 @@ def _build_turkish_fallback_translation(
                 else "."
             )
         )
-        opportunities.append(price_line)
+        opportunities.insert(0, price_line)
     elif predicted_price is not None:
-        opportunities.append(f"Model türevli hedef fiyat ${_fmt_tr_num(predicted_price, 4)} (referans meta verisi eksik).")
+        opportunities.insert(0, f"Model türevli hedef fiyat ${_fmt_tr_num(predicted_price, 4)} (referans meta verisi eksik).")
     else:
-        opportunities.append("Geçerli referans kapanış bulunmadığı için hedef fiyat üretilemedi.")
-
-    if isinstance(long_term_summary, dict) and isinstance(long_term_summary.get("horizons"), dict):
-        stance_map = {"BULLISH": "BOĞA", "BEARISH": "AYI", "NEUTRAL": "NÖTR"}
-        lt_parts = [
-            f"{hk}: {stance_map.get(str(long_term_summary['horizons'][hk].get('stance') or 'NEUTRAL').upper(), 'NÖTR')}"
-            for hk in ("20D", "60D", "120D")
-            if isinstance(long_term_summary["horizons"].get(hk), dict)
-        ]
-        if lt_parts:
-            opportunities.append(f"Uzun vade komitesi: {', '.join(lt_parts)}.")
-
-    if isinstance(catalyst_summary, dict) and isinstance(catalyst_summary.get("dominant_cluster"), dict):
-        dom = catalyst_summary["dominant_cluster"]
-        status_tr = str(catalyst_summary.get("status") or "QUIET").upper()
-        opportunities.append(
-            f"Katalizör radarı ({status_tr}): {dom.get('label') or dom.get('event_type')}."
-        )
-
-    if isinstance(sentiment_context, dict) and sentiment_context.get("contrarian_caution"):
-        risks[2] = f"Duyarlılık yığılması uyarısı ({sentiment_context.get('crowding_regime')})."
+        opportunities.insert(0, "Geçerli referans kapanış bulunmadığı için hedef fiyat üretilemedi.")
 
     synthesis = (
         f"Yapay zeka yorum servisi şu an yedek şablon modunda çalışıyor. "
-        f"Bakır {horizon_tr} {direction_tr} (%{ret_pct}) ve haber akışı {sent_tr} seyrediyor."
+        f"Bakır {horizon_tr} {direction_tr} (%{ret_pct}) ve haber akışı {sent_tr} seyrediyor.{cat_neutral_note}"
     )
     bias_warning = (
         "Bu özet model tabanlıdır; haber bileşimi, veri gecikmesi ve özellik kaymasına karşı duyarlıdır."

@@ -99,10 +99,14 @@ def _extract_previous_horizon_state(
             continue
 
         prev_q50 = prev_h.get("target_price_q50")
+        prev_q25 = prev_h.get("price_q25")
+        prev_q75 = prev_h.get("price_q75")
         candidate = {
             "as_of_date": prev_as_of,
             "reference_price": float(prev_ref),
             "target_price_q50": float(prev_q50) if isinstance(prev_q50, (int, float)) and prev_q50 > 0 else None,
+            "price_q25": float(prev_q25) if isinstance(prev_q25, (int, float)) and prev_q25 > 0 else None,
+            "price_q75": float(prev_q75) if isinstance(prev_q75, (int, float)) and prev_q75 > 0 else None,
             "stance": prev_stance,
             "institutional_rating": prev_h.get("institutional_rating"),
             "signal_active": prev_h.get("signal_active"),

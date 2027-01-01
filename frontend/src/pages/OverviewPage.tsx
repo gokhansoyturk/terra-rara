@@ -554,6 +554,7 @@ export const OverviewPage = () => {
                 <LongTermOutlookPanel
                   symbol={DEFAULT_COPPER_SYMBOL}
                   commentary={commentary}
+                  livePrice={quotePrice}
                 />
               </Suspense>
             </section>

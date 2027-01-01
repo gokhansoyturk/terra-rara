@@ -542,7 +542,7 @@ describe('LongTermOutlookPanel', () => {
     expect(within(details).getByText(/5\.8% · 46%/)).toBeVisible();
   });
 
-  it('renders previous-snapshot transition chip and ghost pin when spot walks into hold zone', () => {
+  it('renders tracking outcome inside the right-hand rail and removes left-side transition chip when spot walks into hold zone', () => {
     const transitionFixture: LongTermOutlookResponse = {
       ...OUTLOOK_FIXTURE,
       default_horizon: '60D',
@@ -577,12 +577,17 @@ describe('LongTermOutlookPanel', () => {
     expect(screen.getByTestId('lt-expected-move')).toHaveTextContent('+2.36%');
     expect(screen.getByTestId('lt-hold-zone')).toHaveTextContent(/Hold Zone.*\$4\.88 – \$5\.52/);
     expect(screen.getByTestId('lt-origin-anchor')).toHaveTextContent(/Forecast from.*\$5\.08.*Nov 20/);
-    expect(screen.getByTestId('lt-transition-chip')).toHaveTextContent('Nov 18: $4.55 (Bull) → Nov 20: $5.08 (Neu)');
-    expect(screen.getByTestId('lt-price-ladder')).toBeVisible();
+    expect(screen.queryByTestId('lt-transition-chip')).not.toBeInTheDocument();
+    const ladder = screen.getByTestId('lt-price-ladder');
+    expect(ladder).toBeVisible();
+    const railStatus = within(ladder).getByTestId('lt-rail-track-status');
+    expect(railStatus).toHaveAttribute('data-tone', 'good');
+    expect(railStatus).toHaveTextContent('Nov 18 Bull $4.55 → $5.08');
+    expect(railStatus).toHaveTextContent('82% to target');
     expect(screen.getByTestId('lt-ghost-pin')).toBeInTheDocument();
   });
 
-  it('renders right-to-left ghost trail when a bearish call drops toward its downside target into hold zone', () => {
+  it('renders right-to-left ghost trail and rail progress when a bearish call drops toward its downside target into hold zone', () => {
     const bearToHoldFixture: LongTermOutlookResponse = {
       ...OUTLOOK_FIXTURE,
       default_horizon: '60D',
@@ -614,10 +619,95 @@ describe('LongTermOutlookPanel', () => {
     render(<LongTermOutlookPanel data={bearToHoldFixture} />);
 
     expect(screen.getByTestId('lt-origin-anchor')).toHaveTextContent(/Forecast from.*\$5\.95.*Nov 20/);
-    expect(screen.getByTestId('lt-transition-chip')).toHaveTextContent('Nov 18: $6.40 (Bear) → Nov 20: $5.95 (Neu)');
+    expect(screen.queryByTestId('lt-transition-chip')).not.toBeInTheDocument();
+    const railStatus = within(screen.getByTestId('lt-price-ladder')).getByTestId('lt-rail-track-status');
+    expect(railStatus).toHaveAttribute('data-tone', 'good');
+    expect(railStatus).toHaveTextContent('Nov 18 Bear $6.40 → $5.95');
+    expect(railStatus).toHaveTextContent('90% to target');
     const ghost = screen.getByTestId('lt-ghost-pin') as HTMLElement;
     const ghostLeft = parseFloat(ghost.style.left);
     expect(ghostLeft).toBeGreaterThan(70);
+  });
+
+  it('tracks live price vs active forecast, exceeded target, against-call, and hold-band outcomes in the rail', () => {
+    const bullExceeded: LongTermOutlookResponse = {
+      ...OUTLOOK_FIXTURE,
+      default_horizon: '60D',
+      horizons: {
+        ...OUTLOOK_FIXTURE.horizons,
+        '60D': {
+          ...OUTLOOK_FIXTURE.horizons['60D'],
+          reference_price: 5.98,
+          target_price_q50: 5.96,
+          stance: 'NEUTRAL',
+          previous: {
+            as_of_date: '2026-11-18',
+            reference_price: 5.49,
+            target_price_q50: 5.57,
+            stance: 'BULLISH',
+          },
+        },
+      },
+    };
+    const { rerender } = render(<LongTermOutlookPanel data={bullExceeded} />);
+    expect(screen.getByTestId('lt-rail-track-status')).toHaveTextContent('Target exceeded (100%+)');
+
+    const againstFixture: LongTermOutlookResponse = {
+      ...OUTLOOK_FIXTURE,
+      default_horizon: '60D',
+      horizons: {
+        ...OUTLOOK_FIXTURE.horizons,
+        '60D': {
+          ...OUTLOOK_FIXTURE.horizons['60D'],
+          reference_price: 5.0,
+          target_price_q50: 5.4,
+          stance: 'BULLISH',
+        },
+      },
+    };
+    // Live price dropped against active BULLISH call
+    rerender(<LongTermOutlookPanel data={againstFixture} livePrice={4.85} />);
+    const liveStatus = screen.getByTestId('lt-rail-track-status');
+    expect(liveStatus).toHaveAttribute('data-tone', 'bad');
+    expect(liveStatus).toHaveTextContent('Live $4.85');
+    expect(liveStatus).toHaveTextContent('Against call (0%)');
+    expect(screen.getByTestId('lt-live-pin')).toBeInTheDocument();
+
+    // Live price moved halfway toward active BULLISH target
+    rerender(<LongTermOutlookPanel data={againstFixture} livePrice={5.2} />);
+    expect(screen.getByTestId('lt-rail-track-status')).toHaveTextContent('50% to target');
+
+    // Prior NEUTRAL hold band intact vs broken
+    const holdBase: LongTermOutlookResponse = {
+      ...OUTLOOK_FIXTURE,
+      default_horizon: '60D',
+      horizons: {
+        ...OUTLOOK_FIXTURE.horizons,
+        '60D': {
+          ...OUTLOOK_FIXTURE.horizons['60D'],
+          reference_price: 5.0,
+          target_price_q50: 5.02,
+          price_q25: 4.8,
+          price_q75: 5.2,
+          stance: 'NEUTRAL',
+          previous: {
+            as_of_date: '2026-11-18',
+            reference_price: 4.95,
+            target_price_q50: 5.0,
+            price_q25: 4.8,
+            price_q75: 5.2,
+            stance: 'NEUTRAL',
+          },
+        },
+      },
+    };
+    rerender(<LongTermOutlookPanel data={holdBase} />);
+    expect(screen.getByTestId('lt-rail-track-status')).toHaveTextContent('In hold band');
+    expect(screen.getByTestId('lt-rail-track-status')).toHaveAttribute('data-tone', 'hold');
+
+    rerender(<LongTermOutlookPanel data={holdBase} livePrice={5.35} />);
+    expect(screen.getByTestId('lt-rail-track-status')).toHaveTextContent('Broke band');
+    expect(screen.getByTestId('lt-rail-track-status')).toHaveAttribute('data-tone', 'copper');
   });
 });
 

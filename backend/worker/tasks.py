@@ -172,6 +172,8 @@ def evaluate_pipeline_result(result: dict, *, train_model: bool) -> tuple[dict, 
         return critical_errors, "degraded", "Commentary used deterministic fallback"
     if result.get("tft_persistence_error") or result.get("tft_snapshot_degraded"):
         return critical_errors, "degraded", "TFT inference snapshot was not persisted as healthy"
+    if result.get("target_price_error"):
+        return critical_errors, "degraded", f"Target symbol price ingestion failed: {result['target_price_error']}"
 
     raw_inserted = int(result.get("news_raw_inserted") or 0)
     processed_inserted = int(result.get("news_processed_inserted") or 0)
@@ -611,6 +613,7 @@ async def _execute_pipeline_stages_v2(
     logger.info(f"[run_id={run_id}] Stage 1d: Price ingestion")
     try:
         from app.data_manager import ingest_prices
+        from app.instruments import TARGET_SYMBOL
         
         price_stats = ingest_prices(session)
         session.commit()
@@ -619,6 +622,14 @@ async def _execute_pipeline_stages_v2(
         result["price_bars_updated"] = sum(
             s.get("imported", 0) for s in price_stats.values()
         )
+        failed_price_symbols = sorted(
+            sym for sym, st in price_stats.items() if isinstance(st, dict) and st.get("error")
+        )
+        result["price_symbols_failed"] = failed_price_symbols
+        if TARGET_SYMBOL in failed_price_symbols:
+            target_err = str(price_stats[TARGET_SYMBOL].get("error"))
+            logger.warning(f"[run_id={run_id}] Stage 1d target symbol {TARGET_SYMBOL} failed: {target_err}")
+            result["target_price_error"] = target_err
         
         update_run_metrics(
             session, run_id,

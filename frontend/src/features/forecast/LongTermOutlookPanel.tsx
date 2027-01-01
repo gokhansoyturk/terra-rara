@@ -101,9 +101,160 @@ function horizonBadge(
   return t('lt.weeksBadge', { w: 4 });
 }
 
+export type LongTermRailTrackKind =
+  | 'target_exceeded'
+  | 'target_hit'
+  | 'on_track'
+  | 'direction_hit'
+  | 'against'
+  | 'flat'
+  | 'hold_intact'
+  | 'hold_breakout';
+
+export type LongTermRailTrackTone = 'good' | 'bad' | 'hold' | 'copper' | 'neutral';
+
+export interface LongTermRailTracking {
+  mode: 'live_vs_forecast' | 'prior_to_current';
+  originDate: string | null;
+  originPrice: number;
+  originTarget: number | null;
+  originStance: 'BULLISH' | 'BEARISH' | 'NEUTRAL';
+  currentDate: string | null;
+  currentPrice: number;
+  realizedReturn: number;
+  kind: LongTermRailTrackKind;
+  tone: LongTermRailTrackTone;
+  progressPct: number | null;
+}
+
+export function evaluateLongTermRailTracking(params: {
+  forecast: LongTermHorizonForecast;
+  asOfDate?: string | null;
+  livePrice?: number | null;
+}): LongTermRailTracking | null {
+  const { forecast, asOfDate = null, livePrice = null } = params;
+  const refPx = forecast.reference_price;
+  const prev = forecast.previous ?? null;
+
+  let mode: 'live_vs_forecast' | 'prior_to_current';
+  let originDate: string | null;
+  let originPrice: number;
+  let originTarget: number | null;
+  let originStanceRaw: string;
+  let currentDate: string | null;
+  let currentPrice: number;
+  let bandLow: number | null;
+  let bandHigh: number | null;
+
+  if (finite(livePrice) && livePrice > 0 && finite(refPx) && refPx > 0 && Math.abs(livePrice - refPx) >= 0.01) {
+    mode = 'live_vs_forecast';
+    originDate = asOfDate;
+    originPrice = refPx;
+    originTarget = finite(forecast.target_price_q50) && forecast.target_price_q50 > 0 ? forecast.target_price_q50 : null;
+    originStanceRaw = forecast.stance;
+    currentDate = null;
+    currentPrice = livePrice;
+    bandLow = finite(forecast.price_q25) ? forecast.price_q25 : null;
+    bandHigh = finite(forecast.price_q75) ? forecast.price_q75 : null;
+  } else if (
+    prev != null &&
+    finite(prev.reference_price) &&
+    prev.reference_price > 0 &&
+    finite(refPx) &&
+    refPx > 0 &&
+    (Math.abs(refPx - prev.reference_price) >= 0.01 || prev.stance.toUpperCase() !== forecast.stance.toUpperCase())
+  ) {
+    mode = 'prior_to_current';
+    originDate = prev.as_of_date ?? null;
+    originPrice = prev.reference_price;
+    originTarget = finite(prev.target_price_q50) && prev.target_price_q50 > 0 ? prev.target_price_q50 : null;
+    originStanceRaw = prev.stance;
+    currentDate = asOfDate;
+    currentPrice = refPx;
+    bandLow = finite(prev.price_q25) ? prev.price_q25 : (finite(forecast.price_q25) ? forecast.price_q25 : null);
+    bandHigh = finite(prev.price_q75) ? prev.price_q75 : (finite(forecast.price_q75) ? forecast.price_q75 : null);
+  } else {
+    return null;
+  }
+
+  const normStance = originStanceRaw.toUpperCase();
+  const originStance: 'BULLISH' | 'BEARISH' | 'NEUTRAL' =
+    normStance === 'BULLISH' || normStance === 'OVERWEIGHT' || normStance === 'STRONG_OVERWEIGHT'
+      ? 'BULLISH'
+      : normStance === 'BEARISH' || normStance === 'UNDERWEIGHT' || normStance === 'STRONG_UNDERWEIGHT'
+        ? 'BEARISH'
+        : 'NEUTRAL';
+
+  const realizedReturn = (currentPrice - originPrice) / originPrice;
+  let kind: LongTermRailTrackKind;
+  let tone: LongTermRailTrackTone;
+  let progressPct: number | null = null;
+
+  if (originStance === 'BULLISH' || originStance === 'BEARISH') {
+    const dirSign = originStance === 'BULLISH' ? 1 : -1;
+    const favorableReturn = realizedReturn * dirSign;
+    const targetDelta = originTarget != null ? (originTarget - originPrice) * dirSign : 0;
+
+    if (originTarget != null && targetDelta > 1e-4) {
+      const progressRatio = ((currentPrice - originPrice) * dirSign) / targetDelta;
+      if (progressRatio >= 1.15) {
+        kind = 'target_exceeded';
+        tone = 'good';
+        progressPct = Math.round(progressRatio * 100);
+      } else if (progressRatio >= 1.0) {
+        kind = 'target_hit';
+        tone = 'good';
+        progressPct = 100;
+      } else if (progressRatio > 0.05 || favorableReturn > 0.002) {
+        kind = 'on_track';
+        tone = 'good';
+        progressPct = Math.max(1, Math.min(99, Math.round(progressRatio * 100)));
+      } else if (favorableReturn < -0.002) {
+        kind = 'against';
+        tone = 'bad';
+        progressPct = 0;
+      } else {
+        kind = 'flat';
+        tone = 'neutral';
+        progressPct = 0;
+      }
+    } else if (favorableReturn > 0.002) {
+      kind = 'direction_hit';
+      tone = 'good';
+    } else if (favorableReturn < -0.002) {
+      kind = 'against';
+      tone = 'bad';
+    } else {
+      kind = 'flat';
+      tone = 'neutral';
+    }
+  } else if (bandLow != null && bandHigh != null && currentPrice >= bandLow && currentPrice <= bandHigh) {
+    kind = 'hold_intact';
+    tone = 'hold';
+  } else {
+    kind = 'hold_breakout';
+    tone = 'copper';
+  }
+
+  return {
+    mode,
+    originDate,
+    originPrice,
+    originTarget,
+    originStance,
+    currentDate,
+    currentPrice,
+    realizedReturn,
+    kind,
+    tone,
+    progressPct,
+  };
+}
+
 export interface LongTermOutlookPanelProps {
   data?: LongTermOutlookResponse | null;
   commentary?: CommentaryResponse | null;
+  livePrice?: number | null;
   isLoading?: boolean;
   isError?: boolean;
   isFetching?: boolean;
@@ -113,6 +264,7 @@ export interface LongTermOutlookPanelProps {
 export function LongTermOutlookPanel({
   data,
   commentary: _commentary = null,
+  livePrice = null,
   isLoading = false,
   isError = false,
   isFetching = false,
@@ -329,10 +481,13 @@ export function LongTermOutlookPanel({
   const prevSpotDelta = hasPrevAnchor
     ? Math.abs(prevState!.reference_price - activeForecast.reference_price)
     : 0;
-  const prevStanceChanged =
-    hasPrevAnchor && prevState!.stance.toUpperCase() !== activeForecast.stance.toUpperCase();
-  const showTransitionChip = hasPrevAnchor && (prevStanceChanged || prevSpotDelta >= 0.02);
-  const showGhostTrail = hasPrevAnchor && prevSpotDelta >= 0.02;
+  const trackOutcome = evaluateLongTermRailTracking({
+    forecast: activeForecast,
+    asOfDate: data.as_of_date ?? null,
+    livePrice,
+  });
+  const showGhostTrail = trackOutcome?.mode === 'prior_to_current' && hasPrevAnchor && prevSpotDelta >= 0.02;
+  const showLiveTrail = trackOutcome?.mode === 'live_vs_forecast';
   const currentShortDate = data.as_of_date ? fmt.utcDate(data.as_of_date, true) : null;
   const prevShortDate = prevState?.as_of_date ? fmt.utcDate(prevState.as_of_date, true) : null;
 
@@ -341,7 +496,14 @@ export function LongTermOutlookPanel({
   const q50 = activeForecast.target_price_q50;
   const q75 = activeForecast.price_q75;
   const spotPx = activeForecast.reference_price;
-  const domainPoints = [q25, q50, q75, spotPx, ...(showGhostTrail ? [prevState!.reference_price] : [])].filter(finite);
+  const domainPoints = [
+    q25,
+    q50,
+    q75,
+    spotPx,
+    ...(showGhostTrail ? [prevState!.reference_price] : []),
+    ...(showLiveTrail ? [trackOutcome.currentPrice] : []),
+  ].filter(finite);
   const rawMin = domainPoints.length ? Math.min(...domainPoints) : spotPx * 0.9;
   const rawMax = domainPoints.length ? Math.max(...domainPoints) : spotPx * 1.1;
   const rawSpan = Math.max(rawMax - rawMin, Math.max(spotPx, 1) * 0.04);
@@ -392,9 +554,60 @@ export function LongTermOutlookPanel({
   const spotPinPct = positionOnRange(spotPx, scaleMin, scaleMax);
   const targetPinPct = positionOnRange(q50, scaleMin, scaleMax);
   const ghostPinPct = showGhostTrail ? positionOnRange(prevState!.reference_price, scaleMin, scaleMax) : null;
+  const livePinPct = showLiveTrail ? positionOnRange(trackOutcome.currentPrice, scaleMin, scaleMax) : null;
   const bridgeLeftPct = Math.min(spotPinPct, targetPinPct);
   const bridgeWidthPct = Math.abs(targetPinPct - spotPinPct);
   const showGhostLabel = ghostPinPct !== null && Math.abs(ghostPinPct - targetPinPct) >= 22;
+  const showLiveLabel = livePinPct !== null && Math.abs(livePinPct - targetPinPct) >= 22;
+
+  const trackStatusMeta = (() => {
+    if (!trackOutcome) return null;
+    const originShort = trackOutcome.originDate ? fmt.utcDate(trackOutcome.originDate, true) : t('lt.prevPin');
+    const originStanceShort = shortStanceLabel(trackOutcome.originStance, t);
+    const realizedPctText = formatSignedDecimalReturn(trackOutcome.realizedReturn, 1);
+    const currentPrefix = trackOutcome.mode === 'live_vs_forecast' ? `${t('lt.livePin')} ` : '';
+    let glyph: string;
+    let label: string;
+    switch (trackOutcome.kind) {
+      case 'target_exceeded':
+        glyph = '✓';
+        label = t('lt.trackTargetExceeded');
+        break;
+      case 'target_hit':
+        glyph = '✓';
+        label = t('lt.trackTargetHit');
+        break;
+      case 'on_track':
+        glyph = '✓';
+        label = t('lt.trackOnTrack', { rate: fmt.int(trackOutcome.progressPct ?? 0) });
+        break;
+      case 'direction_hit':
+        glyph = '✓';
+        label = t('lt.trackDirectionHit');
+        break;
+      case 'against':
+        glyph = '✕';
+        label = t('lt.trackAgainst');
+        break;
+      case 'hold_intact':
+        glyph = '✓';
+        label = t('lt.trackHoldIntact');
+        break;
+      case 'hold_breakout':
+        glyph = '↗';
+        label = t('lt.trackHoldBreakout');
+        break;
+      default:
+        glyph = '•';
+        label = t('lt.trackFlat');
+    }
+    const targetBit = trackOutcome.originTarget != null ? ` (${t('lt.targetPin')} ${formatPrice(trackOutcome.originTarget)})` : '';
+    return {
+      leftText: `${originShort} ${originStanceShort} ${formatPrice(trackOutcome.originPrice)} → ${currentPrefix}${formatPrice(trackOutcome.currentPrice)}`,
+      rightText: `${glyph} ${realizedPctText} · ${label}`,
+      tooltip: `${originShort} ${originStanceShort} ${formatPrice(trackOutcome.originPrice)}${targetBit} → ${currentPrefix}${formatPrice(trackOutcome.currentPrice)} (${realizedPctText})`,
+    };
+  })();
 
   const pillarsWithMetrics = orderedPillars.filter((pillar) => pillar.metrics && pillar.metrics.length > 0);
   const hasRightTables = pillarsWithMetrics.length > 0 || activeForecast.key_drivers.length > 0;
@@ -514,16 +727,6 @@ export function LongTermOutlookPanel({
               <strong>{formatPrice(activeForecast.reference_price)}</strong>
               {currentShortDate && <span className="cm-lt-origin-badge__date">({currentShortDate})</span>}
             </span>
-            {showTransitionChip && prevState && (
-              <span
-                className="cm-lt-transition-chip"
-                data-testid="lt-transition-chip"
-                title={prevState.as_of_date ? `${prevState.as_of_date} → ${data.as_of_date ?? ''}` : undefined}
-              >
-                {prevShortDate ?? t('lt.prevPin')}: {formatPrice(prevState.reference_price)} ({shortStanceLabel(prevState.stance, t)}) →{' '}
-                {currentShortDate ? `${currentShortDate}: ` : ''}{formatPrice(activeForecast.reference_price)} ({shortStanceLabel(activeForecast.stance, t)})
-              </span>
-            )}
           </div>
 
           <div className="cm-lt-subline cm-tabular">
@@ -564,10 +767,10 @@ export function LongTermOutlookPanel({
                   <div className="cm-lt-ladder__zone cm-lt-ladder__zone--bull" style={{ width: `${bullWidthPct.toFixed(1)}%` }} />
                 </div>
 
-                {ghostPinPct !== null && prevState && (
+                {ghostPinPct !== null && prevState && trackOutcome && (
                   <>
                     <div
-                      className="cm-lt-ladder__ghost-trail"
+                      className={clsx('cm-lt-ladder__ghost-trail', `is-${trackOutcome.tone}`)}
                       style={{
                         left: `${Math.min(ghostPinPct, spotPinPct).toFixed(2)}%`,
                         width: `${Math.abs(spotPinPct - ghostPinPct).toFixed(2)}%`,
@@ -579,7 +782,27 @@ export function LongTermOutlookPanel({
                       data-testid="lt-ghost-pin"
                       title={`${prevShortDate ?? t('lt.prevPin')}: ${formatPrice(prevState.reference_price)}${prevState.as_of_date ? ` (${prevState.as_of_date})` : ''}`}
                     >
-                      <div className="cm-lt-ladder__ghost-dot" />
+                      <div className={clsx('cm-lt-ladder__ghost-dot', `is-${trackOutcome.tone}`)} />
+                    </div>
+                  </>
+                )}
+
+                {livePinPct !== null && trackOutcome && (
+                  <>
+                    <div
+                      className={clsx('cm-lt-ladder__ghost-trail', `is-${trackOutcome.tone}`)}
+                      style={{
+                        left: `${Math.min(livePinPct, spotPinPct).toFixed(2)}%`,
+                        width: `${Math.abs(livePinPct - spotPinPct).toFixed(2)}%`,
+                      }}
+                    />
+                    <div
+                      className="cm-lt-ladder__pin cm-lt-ladder__pin--ghost"
+                      style={{ left: `${livePinPct.toFixed(2)}%` }}
+                      data-testid="lt-live-pin"
+                      title={`${t('lt.livePin')}: ${formatPrice(trackOutcome.currentPrice)}`}
+                    >
+                      <div className={clsx('cm-lt-ladder__live-dot', `is-${trackOutcome.tone}`)} />
                     </div>
                   </>
                 )}
@@ -620,7 +843,7 @@ export function LongTermOutlookPanel({
               </div>
 
               {/* Bottom Label Lane: proportional zone labels (- -> 0 -> +) separated from pin geometry */}
-              <div className="cm-lt-ladder__label-lane">
+              <div className={clsx('cm-lt-ladder__label-lane', trackStatusMeta && 'has-status-lane')}>
                 <div className="cm-lt-ladder__zone-label cm-lt-ladder__zone-label--bear" style={{ width: `${bearWidthPct.toFixed(1)}%` }}>
                   {bearWidthPct >= 20 ? t('lt.zoneBear') : null}
                 </div>
@@ -632,13 +855,34 @@ export function LongTermOutlookPanel({
                 </div>
               </div>
 
-              {/* Lower price callouts anchored cleanly underneath the two-lane bar */}
+              {/* Fused 3rd lane: forecast-day vs current-state outcome & target progress inside the rail */}
+              {trackOutcome && trackStatusMeta && (
+                <div
+                  className={clsx('cm-lt-ladder__status-lane', `is-${trackOutcome.tone}`, 'cm-tabular')}
+                  data-testid="lt-rail-track-status"
+                  data-tone={trackOutcome.tone}
+                  title={trackStatusMeta.tooltip}
+                >
+                  <span>{trackStatusMeta.leftText}</span>
+                  <strong>{trackStatusMeta.rightText}</strong>
+                </div>
+              )}
+
+              {/* Lower price callouts anchored cleanly underneath the rail lanes */}
               {ghostPinPct !== null && prevState && showGhostLabel && (
                 <span
                   className={clsx('cm-lt-ladder__callout cm-lt-ladder__callout--ghost cm-tabular', pinEdgeClass(ghostPinPct))}
                   style={{ left: `${ghostPinPct.toFixed(2)}%` }}
                 >
-                  {prevShortDate ?? t('lt.prevPin')} {formatPrice(prevState.reference_price)}
+                  {prevShortDate ?? t('lt.prevPin')} ({shortStanceLabel(prevState.stance, t)}) {formatPrice(prevState.reference_price)}
+                </span>
+              )}
+              {livePinPct !== null && trackOutcome && showLiveLabel && (
+                <span
+                  className={clsx('cm-lt-ladder__callout cm-lt-ladder__callout--ghost cm-tabular', pinEdgeClass(livePinPct))}
+                  style={{ left: `${livePinPct.toFixed(2)}%` }}
+                >
+                  {t('lt.livePin')} {formatPrice(trackOutcome.currentPrice)}
                 </span>
               )}
               <span
@@ -1069,9 +1313,11 @@ export function LongTermOutlookPanel({
 export function ConnectedLongTermOutlookPanel({
   symbol = DEFAULT_COPPER_SYMBOL,
   commentary = null,
+  livePrice = null,
 }: {
   symbol?: string;
   commentary?: CommentaryResponse | null;
+  livePrice?: number | null;
 }) {
   const { data, isLoading, isError, isFetching, refetch } = useLongTermOutlook(symbol);
   const ltFeed = useMemo(() => ({ longTermOutlook: data ?? null }), [data]);
@@ -1080,6 +1326,7 @@ export function ConnectedLongTermOutlookPanel({
     <LongTermOutlookPanel
       data={data}
       commentary={commentary}
+      livePrice={livePrice}
       isLoading={isLoading}
       isError={isError}
       isFetching={isFetching}
