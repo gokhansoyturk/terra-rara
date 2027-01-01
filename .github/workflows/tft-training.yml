@@ -33,11 +33,6 @@ on:
                 required: false
                 default: ""
                 type: string
-            feature_snapshot_run_id:
-                description: "Optional prior validation run whose immutable feature snapshot should be replayed"
-                required: false
-                default: ""
-                type: string
             expected_data_snapshot_sha:
                 description: "Optional SHA-256 of the immutable TFT feature snapshot"
                 required: false
@@ -116,24 +111,6 @@ jobs:
 
             - name: Create model directory
               run: mkdir -p /tmp/models/tft/checkpoints
-
-            - name: Download immutable feature snapshot
-              if: ${{ github.event.inputs.feature_snapshot_run_id != '' }}
-              uses: actions/download-artifact@v8
-              with:
-                  name: tft-deterministic-validation-${{ github.event.inputs.feature_snapshot_run_id }}
-                  path: /tmp/tft-feature-snapshot/
-                  github-token: ${{ secrets.GITHUB_TOKEN }}
-                  repository: ${{ github.repository }}
-                  run-id: ${{ github.event.inputs.feature_snapshot_run_id }}
-
-            - name: Verify immutable feature snapshot
-              if: ${{ github.event.inputs.feature_snapshot_run_id != '' }}
-              run: |
-                  test -f /tmp/tft-feature-snapshot/feature_snapshot.pkl
-                  test -f /tmp/tft-feature-snapshot/feature_snapshot.pkl.json
-                  cp /tmp/tft-feature-snapshot/feature_snapshot.pkl /tmp/models/tft/feature_snapshot.pkl
-                  cp /tmp/tft-feature-snapshot/feature_snapshot.pkl.json /tmp/models/tft/feature_snapshot.pkl.json
 
             - name: Record hyperopt environment
               working-directory: backend
@@ -220,31 +197,12 @@ jobs:
               run: mkdir -p /tmp/models/tft/checkpoints
 
             - name: Download Optuna results artifact
-              # Restores optuna_results.json (and any captured feature snapshot)
-              # before an explicit feature_snapshot_run_id override.
+              # Restores optuna_results.json and any captured feature snapshot from hyperopt.
               if: ${{ needs.hyperopt.result == 'success' }}
               uses: actions/download-artifact@v8
               with:
                   name: optuna-results-${{ github.run_id }}
                   path: /tmp/models/tft/
-
-            - name: Download immutable feature snapshot
-              if: ${{ github.event.inputs.feature_snapshot_run_id != '' }}
-              uses: actions/download-artifact@v8
-              with:
-                  name: tft-deterministic-validation-${{ github.event.inputs.feature_snapshot_run_id }}
-                  path: /tmp/tft-feature-snapshot/
-                  github-token: ${{ secrets.GITHUB_TOKEN }}
-                  repository: ${{ github.repository }}
-                  run-id: ${{ github.event.inputs.feature_snapshot_run_id }}
-
-            - name: Verify immutable feature snapshot
-              if: ${{ github.event.inputs.feature_snapshot_run_id != '' }}
-              run: |
-                  test -f /tmp/tft-feature-snapshot/feature_snapshot.pkl
-                  test -f /tmp/tft-feature-snapshot/feature_snapshot.pkl.json
-                  cp /tmp/tft-feature-snapshot/feature_snapshot.pkl /tmp/models/tft/feature_snapshot.pkl
-                  cp /tmp/tft-feature-snapshot/feature_snapshot.pkl.json /tmp/models/tft/feature_snapshot.pkl.json
 
             - name: Record training environment
               working-directory: backend

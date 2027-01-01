@@ -80,7 +80,6 @@ All schedules verified directly from `.github/workflows/`:
 | `tests.yml` | Push / PR | Offline backend pytest (`-m "not online"`), frontend Vitest, ESLint (0 warnings), build + prerender, bundle budgets |
 | `hf-sync.yml` | After `tests.yml` passes (or manual) | Mirrors `backend/` to HF Space `ifieryarrows/copper-mind` |
 | `backtest.yml` | `workflow_dispatch` / screener | Champion vs. Challenger walk-forward comparison |
-| `tft-deterministic-validation.yml` | `workflow_dispatch` | Replayable immutable `feature_snapshot.pkl` verification (`SHA-256` checked) |
 | `tft-realtime-benchmark-audit.yml` | `workflow_dispatch` | 7-shard real-time cutoff & 8-fold benchmark audit matrix |
 
 Routine daily/Sunday XGBoost retraining is retired. Promoting `challenger.json` to `active.json` remains manual.

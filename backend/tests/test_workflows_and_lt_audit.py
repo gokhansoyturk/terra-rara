@@ -36,7 +36,6 @@ def test_all_workflows_parse_with_names_timeouts_and_valid_pip_caches() -> None:
         "tft-training.yml",
         "long-term-audit.yml",
         "backtest.yml",
-        "tft-deterministic-validation.yml",
         "tft-realtime-benchmark-audit.yml",
         "screener-schedule.yml",
     }
@@ -101,6 +100,11 @@ def test_cross_workflow_contracts_and_retired_legacy_inputs() -> None:
     tft_triggers = _workflow_on(tft_wf)
     tft_inputs = (tft_triggers.get("workflow_dispatch") or {}).get("inputs") or {}
     assert tft_inputs["run_hyperopt"]["default"] == "false"
+    assert "feature_snapshot_run_id" not in tft_inputs
+    for wf_path in WORKFLOWS_DIR.glob("*.yml"):
+        assert "tft-deterministic-validation" not in wf_path.read_text(encoding="utf-8"), (
+            f"{wf_path.name} still references retired tft-deterministic-validation"
+        )
     hyperopt_if = str(tft_wf["jobs"]["hyperopt"].get("if") or "")
     assert "workflow_dispatch" in hyperopt_if and "run_hyperopt == 'true'" in hyperopt_if
 
@@ -124,7 +128,7 @@ def test_cross_workflow_contracts_and_retired_legacy_inputs() -> None:
     assert "github.event_name" in lt_steps and "--strict" in lt_steps
 
     # All Python workflows pin 3.11.15 + constraints-tft.txt, and no Node-20 legacy tags remain.
-    for filename in ("tests.yml", "tft-training.yml", "backtest.yml", "screener-schedule.yml", "long-term-audit.yml", "tft-deterministic-validation.yml", "tft-realtime-benchmark-audit.yml", "hf-sync.yml"):
+    for filename in ("tests.yml", "tft-training.yml", "backtest.yml", "screener-schedule.yml", "long-term-audit.yml", "tft-realtime-benchmark-audit.yml", "hf-sync.yml"):
         wf = _load_workflow(filename)
         for job_id, job in (wf.get("jobs") or {}).items():
             for step in job.get("steps") or []:
