@@ -313,6 +313,7 @@ export interface CatalystCluster {
   article_count_72h: number;
   article_count_24h: number;
   distinct_sources: number;
+  distinct_sources_24h?: number | null;
   avg_impact: number;
   max_abs_impact: number;
   avg_relevance: number;

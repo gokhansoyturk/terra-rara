@@ -627,6 +627,9 @@ export function composeCuprumReply(
       return joinWithin(parts);
     }
     case 'drivers': {
+      if (ctx.cuprumDaily?.drivers_reply) {
+        return ctx.cuprumDaily.drivers_reply;
+      }
       const cast = briefing.drivers;
       if (cast.length === 0) {
         return "I don't hear anything loud enough to name yet. Just the hum, and me listening.";
@@ -708,27 +711,25 @@ export function composeCuprumReply(
       const [lead, second, third] = cast;
       if (ctx.mood === 'molten_bull') {
         const parts = [
-          `${lead.label} is eating ${lead.weightPct.toFixed(1)}% of the fire right now, ${directionWord(lead.direction)}.`,
+          `${lead.label} holds ${lead.weightPct.toFixed(1)}% of pre-calibration model focus (not causal proof), ${directionWord(lead.direction)}.`,
         ];
         if (second) {
           parts.push(`Right behind it, ${second.label} claims ${second.weightPct.toFixed(1)}%.`);
         }
         if (third) {
-          parts.push(
-            `And ${third.label} takes ${third.weightPct.toFixed(1)}%. That's where the heat is coming from.`,
-          );
+          parts.push(`And ${third.label} takes ${third.weightPct.toFixed(1)}%.`);
         }
         return joinWithin(parts);
       }
       if (ctx.mood === 'patina_bear') {
         const parts = [
-          `${lead.weightPct.toFixed(1)}% of my headache is ${lead.label}. It's ${directionWord(lead.direction)} like heavy damp air.`,
+          `${lead.label} holds ${lead.weightPct.toFixed(1)}% of pre-calibration model focus (not causal proof), ${directionWord(lead.direction)}.`,
         ];
         if (second) {
           parts.push(`Another ${second.weightPct.toFixed(1)}% is ${second.label}.`);
         }
         if (third) {
-          parts.push(`And ${third.weightPct.toFixed(1)}% is ${third.label}. It wears on the joints.`);
+          parts.push(`And ${third.weightPct.toFixed(1)}% is ${third.label}.`);
         }
         return joinWithin(parts);
       }
@@ -871,7 +872,16 @@ function balanceSentence(ctx: CuprumVoiceContext, briefing: CuprumBriefing): str
   return 'A balanced knot. Those are the ones that bite.';
 }
 
+const ABS_DIRECTION_EPSILON = 0.02;
+
 function directionFromChange(recent: ExplainRecent | null | undefined): CuprumDirection {
+  if (!recent) return 'unknown';
+  if (recent.kind === 'abs') {
+    if (typeof recent.change !== 'number' || !Number.isFinite(recent.change)) return 'unknown';
+    if (recent.change > ABS_DIRECTION_EPSILON) return 'warming';
+    if (recent.change < -ABS_DIRECTION_EPSILON) return 'cooling';
+    return 'steady';
+  }
   const percent = relativeChangePercent(recent);
   if (percent === null) return 'unknown';
   if (percent > DIRECTION_EPSILON_PERCENT) return 'warming';
@@ -880,18 +890,16 @@ function directionFromChange(recent: ExplainRecent | null | undefined): CuprumDi
 }
 
 /**
- * The backend always reports `change` as an absolute delta and `change_pct` as
- * the percent move, so the direction is decided on a percentage. A signal
- * without a usable base cannot be turned into one and stays unknown.
+ * Use `change_pct` when the backend emits a percentage delta (`kind === 'pct'`).
+ * Never divide stationary `kind === 'abs'` deltas by `|last_value|` (explodes near zero).
  */
-function relativeChangePercent(recent: ExplainRecent | null | undefined): number | null {
+export function relativeChangePercent(recent: ExplainRecent | null | undefined): number | null {
   if (!recent) return null;
-  if (typeof recent.change_pct === 'number' && !Number.isNaN(recent.change_pct)) {
+  if (typeof recent.change_pct === 'number' && Number.isFinite(recent.change_pct)) {
     return recent.change_pct;
   }
-  if (typeof recent.change !== 'number' || Number.isNaN(recent.change)) return null;
-  if (typeof recent.last_value !== 'number' || recent.last_value === 0) return null;
-  return (recent.change / Math.abs(recent.last_value)) * 100;
+  if (recent.kind === 'abs') return null;
+  return null;
 }
 
 function monthFromDate(date: string | null | undefined, locale: Locale = 'en'): string | null {
@@ -1066,24 +1074,39 @@ export function synthesizeCommentaryFromTelemetry(
     return null;
   }
 
-  const predMedian = tftAnalysis?.prediction?.predicted_return_median;
-  const signalBias =
-    typeof predMedian === 'number' && Number.isFinite(predMedian)
-      ? predMedian
-      : hasTrend
-        ? (telemetry.trendPct as number) / 100
-        : hasSentiment
-          ? (telemetry.sentimentScore as number)
-          : 0;
+  const tactical = tftAnalysis?.tactical_5d;
+  const primary5dReturn =
+    tftAnalysis?.primary_forecast_return ??
+    tftAnalysis?.weekly_forecast?.expected_return ??
+    tftAnalysis?.prediction?.weekly_return;
 
   let mood: CuprumMood = 'tempered_neutral';
   let stance: 'BULLISH' | 'BEARISH' | 'NEUTRAL' = 'NEUTRAL';
-  if (signalBias >= 0.004) {
-    mood = 'molten_bull';
-    stance = 'BULLISH';
-  } else if (signalBias <= -0.004) {
-    mood = 'patina_bear';
-    stance = 'BEARISH';
+  if (tactical?.enabled) {
+    const tacStance = (tactical.stance ?? '').toUpperCase();
+    if (tactical.signal_active && tacStance === 'BULLISH') {
+      mood = 'molten_bull';
+      stance = 'BULLISH';
+    } else if (tactical.signal_active && tacStance === 'BEARISH') {
+      mood = 'patina_bear';
+      stance = 'BEARISH';
+    }
+  } else {
+    const signalBias =
+      typeof primary5dReturn === 'number' && Number.isFinite(primary5dReturn)
+        ? primary5dReturn
+        : hasTrend
+          ? (telemetry.trendPct as number) / 100
+          : hasSentiment
+            ? (telemetry.sentimentScore as number)
+            : 0;
+    if (signalBias >= 0.004) {
+      mood = 'molten_bull';
+      stance = 'BULLISH';
+    } else if (signalBias <= -0.004) {
+      mood = 'patina_bear';
+      stance = 'BEARISH';
+    }
   }
 
   const regimeLower = (telemetry.regime ?? '').toLowerCase();
@@ -1106,7 +1129,8 @@ export function synthesizeCommentaryFromTelemetry(
   let confidenceBand: CuprumConfidence = 'medium';
   if (hasConf) {
     const score = telemetry.confidenceScore as number;
-    confidenceBand = score >= 0.65 || score >= 65 ? 'high' : score <= 0.35 ? 'low' : 'medium';
+    const norm = score > 1 ? score / 100 : score;
+    confidenceBand = norm >= 0.56 ? 'high' : norm <= 0.48 ? 'low' : 'medium';
   } else if (typeof telemetry.conviction === 'number') {
     confidenceBand =
       telemetry.conviction >= 0.65 ? 'high' : telemetry.conviction <= 0.35 ? 'low' : 'medium';

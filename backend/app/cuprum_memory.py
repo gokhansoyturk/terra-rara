@@ -20,6 +20,7 @@ from collections import deque
 from datetime import date as date_cls, datetime, time as dt_time, timedelta, timezone
 from typing import Any, Optional
 
+from sqlalchemy import and_, or_
 from sqlalchemy.exc import IntegrityError
 
 from .commentary import (
@@ -27,6 +28,7 @@ from .commentary import (
     _looks_like_structured_blob,
     get_commentary_from_db,
 )
+from .companion import extract_commentary_sections
 from .llm_parsing import (
     clean_json_content as _clean_json_content,
     extract_chat_message_content as _extract_chat_message_content,
@@ -37,7 +39,16 @@ from .gemini_client import (
     create_gemini_json_completion,
     get_configured_gemini_key,
 )
-from .models import CuprumDateNote, NewsArticle, NewsRaw, PriceBar, TFTPredictionSnapshot
+from .models import (
+    CuprumDateNote,
+    NewsArticle,
+    NewsProcessed,
+    NewsRaw,
+    NewsSentimentV2,
+    PriceBar,
+    TFTModelMetadata,
+    TFTPredictionSnapshot,
+)
 from .openrouter_client import create_chat_completion, get_configured_api_keys
 from .settings import Settings, get_settings
 
@@ -85,6 +96,18 @@ def _allow_llm_call(client_ip: str, *, now_ts: Optional[float] = None, now_utc: 
         for k in stale:
             _ip_hits.pop(k, None)
     return True
+
+
+def _refund_llm_call(client_ip: str) -> None:
+    """Refund one consumed slot when an upstream LLM call fails or is rejected."""
+    if int(_daily_bucket.get("count", 0)) > 0:
+        _daily_bucket["count"] = int(_daily_bucket["count"]) - 1
+    ip_key = (client_ip or "unknown").strip()[:64] or "unknown"
+    dq = _ip_hits.get(ip_key)
+    if dq:
+        dq.pop()
+        if not dq:
+            _ip_hits.pop(ip_key, None)
 
 
 def _validate_target_date(target_date_str: str) -> tuple[str, date_cls]:
@@ -231,11 +254,29 @@ def build_single_date_context(session, symbol: str, target_date_str: str) -> dic
         logger.debug("Cuprum date bar lookup failed open for %s %s: %s", symbol, target_date_str, exc)
 
     try:
-        win_start = datetime.combine(parsed_date, dt_time.min, tzinfo=timezone.utc) - timedelta(hours=24)
-        win_end = datetime.combine(parsed_date, dt_time.max, tzinfo=timezone.utc) + timedelta(hours=24)
+        try:
+            resolved_horizon = max(1, int(get_settings().sentiment_horizon_days))
+        except Exception:
+            resolved_horizon = 5
+        center_dt = datetime.combine(parsed_date, dt_time(12, 0), tzinfo=timezone.utc)
+        win_start = center_dt - timedelta(hours=24)
+        win_end = center_dt + timedelta(hours=24)
         rows = (
             session.query(NewsRaw)
-            .filter(NewsRaw.published_at >= win_start, NewsRaw.published_at <= win_end)
+            .outerjoin(NewsProcessed, NewsProcessed.raw_id == NewsRaw.id)
+            .outerjoin(
+                NewsSentimentV2,
+                and_(
+                    NewsSentimentV2.news_processed_id == NewsProcessed.id,
+                    NewsSentimentV2.horizon_days == resolved_horizon,
+                ),
+            )
+            .filter(
+                NewsRaw.published_at >= win_start,
+                NewsRaw.published_at <= win_end,
+                or_(NewsProcessed.id.is_(None), NewsProcessed.duplicate_of_id.is_(None)),
+                or_(NewsSentimentV2.id.is_(None), NewsSentimentV2.event_type.is_(None), NewsSentimentV2.event_type != "non_copper"),
+            )
             .order_by(NewsRaw.published_at.desc())
             .limit(16)
             .all()
@@ -267,12 +308,38 @@ def build_single_date_context(session, symbol: str, target_date_str: str) -> dic
         logger.debug("Cuprum date news lookup failed open for %s %s: %s", symbol, target_date_str, exc)
 
     try:
-        snap = (
+        promoted_meta = (
+            session.query(TFTModelMetadata)
+            .filter(
+                TFTModelMetadata.symbol == symbol,
+                TFTModelMetadata.quality_gate_passed.is_(True),
+            )
+            .order_by(TFTModelMetadata.trained_at.desc())
+            .first()
+        )
+        promoted_trained_at = getattr(promoted_meta, "trained_at", None) if promoted_meta is not None else None
+        if promoted_trained_at is not None and promoted_trained_at.tzinfo is None:
+            promoted_trained_at = promoted_trained_at.replace(tzinfo=timezone.utc)
+
+        candidates = (
             session.query(TFTPredictionSnapshot)
             .filter(TFTPredictionSnapshot.symbol == symbol)
             .order_by(TFTPredictionSnapshot.generated_at.desc())
-            .first()
+            .limit(5)
+            .all()
         )
+        snap = None
+        for cand in candidates:
+            payload = cand.payload_json if isinstance(cand.payload_json, dict) else {}
+            if payload.get("is_forecast_healthy") is False or payload.get("quality_gate_passed") is False:
+                continue
+            cand_gen = getattr(cand, "generated_at", None)
+            if cand_gen is not None and cand_gen.tzinfo is None:
+                cand_gen = cand_gen.replace(tzinfo=timezone.utc)
+            if promoted_trained_at is not None and cand_gen is not None and cand_gen < promoted_trained_at:
+                continue
+            snap = cand
+            break
         explain = getattr(snap, "explain_json", None) if snap is not None else None
         if isinstance(explain, dict):
             series = (explain.get("attention") or {}).get("series")
@@ -351,11 +418,53 @@ def _lookup_precomputed_note(session, symbol: str, date_str: str, locale: str) -
             if isinstance(note, str) and note.strip():
                 return note.strip()
     en_notes = (((comm.get("companion_state") or {}).get("cuprum_daily") or {}).get("memory_notes"))
+    if locale == "en" and not isinstance(en_notes, dict):
+        # get_commentary_from_db() does not materialize companion_state; parse stored commentary directly.
+        try:
+            sections = extract_commentary_sections(comm.get("commentary"))
+            en_notes = ((sections.get("cuprum_daily") or {}).get("memory_notes")) if isinstance(sections, dict) else None
+        except Exception:
+            en_notes = None
     if locale == "en" and isinstance(en_notes, dict):
         note = en_notes.get(date_str)
         if isinstance(note, str) and note.strip():
             return note.strip()
     return None
+
+
+_NOTE_RAW_FIELD_RE = re.compile(
+    r"\b(?:return_1d_pct|return_5d_pct|dist_sma20_pct|intraday_range_pct|vol_ratio|"
+    r"z_dir|z_phys|rv20|har_vol5|vol_regime_gate|tabm_quantile_return|lme_stock_pctl_3y|headlines:)\b",
+    re.IGNORECASE,
+)
+_NOTE_BULL_RE = re.compile(r"\b(?:rallied|surged|jumped|rose|yükseldi|sıçradı|arttı)\b", re.IGNORECASE)
+_NOTE_BEAR_RE = re.compile(r"\b(?:dropped|fell|slipped|plunged|geriledi|düştü)\b", re.IGNORECASE)
+_NOTE_NUANCE_RE = re.compile(
+    r"\b(?:pullback|pause|bounce|despite|within|inside|counter|rağmen|içinde|düzeltme|tepki|geri çekilme)\b",
+    re.IGNORECASE,
+)
+
+
+def _validate_date_note(note: Optional[str], ctx: dict[str, Any], locale: str) -> Optional[str]:
+    """Reject LLM notes containing prices, leaked field identifiers, or 1D sign inversions."""
+    if not note:
+        return None
+    cleaned = note.strip()
+    if not cleaned:
+        return None
+    if "$" in cleaned or _NOTE_RAW_FIELD_RE.search(cleaned):
+        logger.warning("Rejecting Cuprum date note (%s): contains $ or raw field label", locale)
+        return None
+    ret1 = ctx.get("return_1d_pct")
+    if isinstance(ret1, (int, float)) and math.isfinite(float(ret1)):
+        has_nuance = bool(_NOTE_NUANCE_RE.search(cleaned))
+        if float(ret1) <= -0.5 and _NOTE_BULL_RE.search(cleaned) and not has_nuance:
+            logger.warning("Rejecting Cuprum date note (%s): sign inversion for ret1=%.2f%%", locale, float(ret1))
+            return None
+        if float(ret1) >= 0.5 and _NOTE_BEAR_RE.search(cleaned) and not has_nuance:
+            logger.warning("Rejecting Cuprum date note (%s): sign inversion for ret1=%.2f%%", locale, float(ret1))
+            return None
+    return cleaned
 
 
 def _parse_llm_note(raw_text: str) -> Optional[str]:
@@ -419,7 +528,7 @@ async def _generate_note_via_llm(
                     timeout_seconds=15.0,
                     settings=settings,
                 )
-                note = _parse_llm_note(content)
+                note = _validate_date_note(_parse_llm_note(content), ctx, locale)
                 if note:
                     return note, f"gemini:{cand_model}"
             except GeminiError as exc:
@@ -455,7 +564,7 @@ async def _generate_note_via_llm(
         )
         content = _extract_chat_message_content(data)
         if content:
-            note = _parse_llm_note(content)
+            note = _validate_date_note(_parse_llm_note(content), ctx, locale)
             if note:
                 used = (data.get("_coppermind") or {}).get("actual_model") or primary_or
                 return note, f"openrouter:{used}"
@@ -464,39 +573,53 @@ async def _generate_note_via_llm(
     return None, None
 
 
-async def explain_cuprum_date(
-    session,
+def _build_date_note_response(
     *,
     symbol: str,
-    target_date_str: str,
-    locale: str = "en",
-    client_ip: str = "unknown",
-    settings: Optional[Settings] = None,
+    date_str: str,
+    loc: str,
+    note: str,
+    source: str,
+    cached: bool,
+    ret1: Optional[float],
+    ret5: Optional[float],
+    headline_count: int,
+    model_name: Optional[str],
+    rate_limited: bool,
 ) -> dict[str, Any]:
-    """Resolve an explanation for a historical copper session using cache-first hybrid A+B flow."""
-    date_str, _ = _validate_target_date(target_date_str)
-    loc = "tr" if str(locale or "en").lower().startswith("tr") else "en"
-    active_settings = settings or get_settings()
+    return {
+        "symbol": symbol,
+        "date": date_str,
+        "locale": loc,
+        "note": note,
+        "source": source,
+        "cached": cached,
+        "price_return_1d_pct": ret1,
+        "price_return_5d_pct": ret5,
+        "headline_count": int(headline_count or 0),
+        "model_name": model_name,
+        "rate_limited": rate_limited,
+    }
 
-    # Tier 1: precomputed Stage-6 AICommentary memory_notes (0 ms, zero LLM calls)
+
+def _lookup_cached_date_note(session, symbol: str, date_str: str, loc: str) -> Optional[dict[str, Any]]:
     precomputed = _lookup_precomputed_note(session, symbol, date_str, loc)
     if precomputed:
         ret1, ret5 = _compute_session_returns(session, symbol, date_str)
-        return {
-            "symbol": symbol,
-            "date": date_str,
-            "locale": loc,
-            "note": precomputed,
-            "source": "precomputed",
-            "cached": True,
-            "price_return_1d_pct": ret1,
-            "price_return_5d_pct": ret5,
-            "headline_count": 0,
-            "model_name": None,
-            "rate_limited": False,
-        }
+        return _build_date_note_response(
+            symbol=symbol,
+            date_str=date_str,
+            loc=loc,
+            note=precomputed,
+            source="precomputed",
+            cached=True,
+            ret1=ret1,
+            ret5=ret5,
+            headline_count=0,
+            model_name=None,
+            rate_limited=False,
+        )
 
-    # Tier 2: persistent DB cache from prior v2 (5D+1D) on-demand calls (0 ms)
     cached_row = (
         session.query(CuprumDateNote)
         .filter(
@@ -532,66 +655,53 @@ async def explain_cuprum_date(
                         loc,
                         exc,
                     )
-        return {
-            "symbol": symbol,
-            "date": date_str,
-            "locale": loc,
-            "note": cached_row.note,
-            "source": "db_cache",
-            "cached": True,
-            "price_return_1d_pct": ret1,
-            "price_return_5d_pct": ret5,
-            "headline_count": int(cached_row.headline_count or 0),
-            "model_name": cached_row.model_name,
-            "rate_limited": False,
-        }
+        return _build_date_note_response(
+            symbol=symbol,
+            date_str=date_str,
+            loc=loc,
+            note=cached_row.note,
+            source="db_cache",
+            cached=True,
+            ret1=ret1,
+            ret5=ret5,
+            headline_count=int(cached_row.headline_count or 0),
+            model_name=cached_row.model_name,
+            rate_limited=False,
+        )
+    return None
 
-    # Assemble strictly DB-only context (PriceBar + ±24h NewsRaw + explain attention share)
-    ctx = build_single_date_context(session, symbol, date_str)
-    has_provider = bool(get_configured_gemini_key(active_settings) or get_configured_api_keys(active_settings))
-    if not has_provider:
-        return {
-            "symbol": symbol,
-            "date": date_str,
-            "locale": loc,
-            "note": _build_deterministic_date_note(date_str, loc, ctx),
-            "source": "deterministic_fallback",
-            "cached": False,
-            "price_return_1d_pct": ctx.get("return_1d_pct"),
-            "price_return_5d_pct": ctx.get("return_5d_pct"),
-            "headline_count": int(ctx.get("headline_count") or 0),
-            "model_name": None,
-            "rate_limited": False,
-        }
 
-    if not _allow_llm_call(client_ip):
-        return {
-            "symbol": symbol,
-            "date": date_str,
-            "locale": loc,
-            "note": _build_deterministic_date_note(date_str, loc, ctx),
-            "source": "deterministic_fallback",
-            "cached": False,
-            "price_return_1d_pct": ctx.get("return_1d_pct"),
-            "price_return_5d_pct": ctx.get("return_5d_pct"),
-            "headline_count": int(ctx.get("headline_count") or 0),
-            "model_name": None,
-            "rate_limited": True,
-        }
-
-    note, model_name = await _generate_note_via_llm(date_str, loc, ctx, active_settings)
-    if note:
-        try:
-            if cached_row is not None:
-                cached_row.note = note
-                cached_row.price_return_1d_pct = ctx.get("return_1d_pct")
-                cached_row.price_return_5d_pct = ctx.get("return_5d_pct")
-                cached_row.headline_count = int(ctx.get("headline_count") or 0)
-                cached_row.source_mode = _CACHE_SOURCE_MODE
-                cached_row.model_name = model_name
-                cached_row.created_at = datetime.now(timezone.utc)
-            else:
-                row = CuprumDateNote(
+def _upsert_date_note(
+    session,
+    *,
+    symbol: str,
+    date_str: str,
+    loc: str,
+    note: str,
+    ctx: dict[str, Any],
+    model_name: Optional[str],
+) -> None:
+    try:
+        existing = (
+            session.query(CuprumDateNote)
+            .filter(
+                CuprumDateNote.symbol == symbol,
+                CuprumDateNote.target_date == date_str,
+                CuprumDateNote.locale == loc,
+            )
+            .first()
+        )
+        if existing is not None:
+            existing.note = note
+            existing.price_return_1d_pct = ctx.get("return_1d_pct")
+            existing.price_return_5d_pct = ctx.get("return_5d_pct")
+            existing.headline_count = int(ctx.get("headline_count") or 0)
+            existing.source_mode = _CACHE_SOURCE_MODE
+            existing.model_name = model_name
+            existing.created_at = datetime.now(timezone.utc)
+        else:
+            session.add(
+                CuprumDateNote(
                     symbol=symbol,
                     target_date=date_str,
                     locale=loc,
@@ -602,40 +712,138 @@ async def explain_cuprum_date(
                     source_mode=_CACHE_SOURCE_MODE,
                     model_name=model_name,
                 )
-                session.add(row)
-            session.commit()
-        except IntegrityError:
-            session.rollback()
-        except Exception as exc:
-            session.rollback()
-            logger.warning("Failed to cache CuprumDateNote for %s %s (%s): %s", symbol, date_str, loc, exc)
-        return {
-            "symbol": symbol,
-            "date": date_str,
-            "locale": loc,
-            "note": note,
-            "source": "llm",
-            "cached": False,
-            "price_return_1d_pct": ctx.get("return_1d_pct"),
-            "price_return_5d_pct": ctx.get("return_5d_pct"),
-            "headline_count": int(ctx.get("headline_count") or 0),
-            "model_name": model_name,
-            "rate_limited": False,
-        }
+            )
+        session.commit()
+    except IntegrityError:
+        session.rollback()
+    except Exception as exc:
+        session.rollback()
+        logger.warning("Failed to cache CuprumDateNote for %s %s (%s): %s", symbol, date_str, loc, exc)
 
-    return {
-        "symbol": symbol,
-        "date": date_str,
-        "locale": loc,
-        "note": _build_deterministic_date_note(date_str, loc, ctx),
-        "source": "deterministic_fallback",
-        "cached": False,
-        "price_return_1d_pct": ctx.get("return_1d_pct"),
-        "price_return_5d_pct": ctx.get("return_5d_pct"),
-        "headline_count": int(ctx.get("headline_count") or 0),
-        "model_name": None,
-        "rate_limited": False,
-    }
+
+async def _resolve_llm_or_fallback_note(
+    *,
+    symbol: str,
+    date_str: str,
+    loc: str,
+    ctx: dict[str, Any],
+    client_ip: str,
+    active_settings: Settings,
+) -> tuple[dict[str, Any], bool]:
+    """Return ``(response_dict, should_persist)`` without holding any DB session."""
+    has_provider = bool(get_configured_gemini_key(active_settings) or get_configured_api_keys(active_settings))
+    if not has_provider:
+        return (
+            _build_date_note_response(
+                symbol=symbol,
+                date_str=date_str,
+                loc=loc,
+                note=_build_deterministic_date_note(date_str, loc, ctx),
+                source="deterministic_fallback",
+                cached=False,
+                ret1=ctx.get("return_1d_pct"),
+                ret5=ctx.get("return_5d_pct"),
+                headline_count=int(ctx.get("headline_count") or 0),
+                model_name=None,
+                rate_limited=False,
+            ),
+            False,
+        )
+
+    if not _allow_llm_call(client_ip):
+        return (
+            _build_date_note_response(
+                symbol=symbol,
+                date_str=date_str,
+                loc=loc,
+                note=_build_deterministic_date_note(date_str, loc, ctx),
+                source="deterministic_fallback",
+                cached=False,
+                ret1=ctx.get("return_1d_pct"),
+                ret5=ctx.get("return_5d_pct"),
+                headline_count=int(ctx.get("headline_count") or 0),
+                model_name=None,
+                rate_limited=True,
+            ),
+            False,
+        )
+
+    note, model_name = await _generate_note_via_llm(date_str, loc, ctx, active_settings)
+    if not note:
+        _refund_llm_call(client_ip)
+        return (
+            _build_date_note_response(
+                symbol=symbol,
+                date_str=date_str,
+                loc=loc,
+                note=_build_deterministic_date_note(date_str, loc, ctx),
+                source="deterministic_fallback",
+                cached=False,
+                ret1=ctx.get("return_1d_pct"),
+                ret5=ctx.get("return_5d_pct"),
+                headline_count=int(ctx.get("headline_count") or 0),
+                model_name=None,
+                rate_limited=False,
+            ),
+            False,
+        )
+
+    return (
+        _build_date_note_response(
+            symbol=symbol,
+            date_str=date_str,
+            loc=loc,
+            note=note,
+            source="llm",
+            cached=False,
+            ret1=ctx.get("return_1d_pct"),
+            ret5=ctx.get("return_5d_pct"),
+            headline_count=int(ctx.get("headline_count") or 0),
+            model_name=model_name,
+            rate_limited=False,
+        ),
+        True,
+    )
+
+
+async def explain_cuprum_date(
+    session,
+    *,
+    symbol: str,
+    target_date_str: str,
+    locale: str = "en",
+    client_ip: str = "unknown",
+    settings: Optional[Settings] = None,
+) -> dict[str, Any]:
+    """Resolve an explanation for a historical copper session using cache-first hybrid A+B flow."""
+    date_str, _ = _validate_target_date(target_date_str)
+    loc = "tr" if str(locale or "en").lower().startswith("tr") else "en"
+    active_settings = settings or get_settings()
+
+    cached = _lookup_cached_date_note(session, symbol, date_str, loc)
+    if cached is not None:
+        return cached
+
+    ctx = build_single_date_context(session, symbol, date_str)
+    result, should_persist = await _resolve_llm_or_fallback_note(
+        symbol=symbol,
+        date_str=date_str,
+        loc=loc,
+        ctx=ctx,
+        client_ip=client_ip,
+        active_settings=active_settings,
+    )
+    if should_persist:
+        _upsert_date_note(
+            session,
+            symbol=symbol,
+            date_str=date_str,
+            loc=loc,
+            note=result["note"],
+            ctx=ctx,
+            model_name=result["model_name"],
+        )
+    return result
 
 
 async def explain_cuprum_date_managed(
@@ -653,172 +861,29 @@ async def explain_cuprum_date_managed(
     active_settings = settings or get_settings()
 
     with session_factory() as session:
-        precomputed = _lookup_precomputed_note(session, symbol, date_str, loc)
-        if precomputed:
-            ret1, ret5 = _compute_session_returns(session, symbol, date_str)
-            return {
-                "symbol": symbol,
-                "date": date_str,
-                "locale": loc,
-                "note": precomputed,
-                "source": "precomputed",
-                "cached": True,
-                "price_return_1d_pct": ret1,
-                "price_return_5d_pct": ret5,
-                "headline_count": 0,
-                "model_name": None,
-                "rate_limited": False,
-            }
-
-        cached_row = (
-            session.query(CuprumDateNote)
-            .filter(
-                CuprumDateNote.symbol == symbol,
-                CuprumDateNote.target_date == date_str,
-                CuprumDateNote.locale == loc,
-            )
-            .first()
-        )
-        if cached_row is not None and cached_row.note and cached_row.source_mode == _CACHE_SOURCE_MODE:
-            ret1 = cached_row.price_return_1d_pct
-            ret5 = cached_row.price_return_5d_pct
-            if ret5 is None:
-                computed_ret1, computed_ret5 = _compute_session_returns(session, symbol, date_str)
-                dirty = False
-                if computed_ret5 is not None:
-                    cached_row.price_return_5d_pct = computed_ret5
-                    ret5 = computed_ret5
-                    dirty = True
-                if ret1 is None and computed_ret1 is not None:
-                    cached_row.price_return_1d_pct = computed_ret1
-                    ret1 = computed_ret1
-                    dirty = True
-                if dirty:
-                    try:
-                        session.commit()
-                    except Exception as exc:
-                        session.rollback()
-                        logger.warning(
-                            "Failed to backfill returns for CuprumDateNote %s %s (%s): %s",
-                            symbol,
-                            date_str,
-                            loc,
-                            exc,
-                        )
-            return {
-                "symbol": symbol,
-                "date": date_str,
-                "locale": loc,
-                "note": cached_row.note,
-                "source": "db_cache",
-                "cached": True,
-                "price_return_1d_pct": ret1,
-                "price_return_5d_pct": ret5,
-                "headline_count": int(cached_row.headline_count or 0),
-                "model_name": cached_row.model_name,
-                "rate_limited": False,
-            }
-
+        cached = _lookup_cached_date_note(session, symbol, date_str, loc)
+        if cached is not None:
+            return cached
         ctx = build_single_date_context(session, symbol, date_str)
 
-    has_provider = bool(get_configured_gemini_key(active_settings) or get_configured_api_keys(active_settings))
-    if not has_provider:
-        return {
-            "symbol": symbol,
-            "date": date_str,
-            "locale": loc,
-            "note": _build_deterministic_date_note(date_str, loc, ctx),
-            "source": "deterministic_fallback",
-            "cached": False,
-            "price_return_1d_pct": ctx.get("return_1d_pct"),
-            "price_return_5d_pct": ctx.get("return_5d_pct"),
-            "headline_count": int(ctx.get("headline_count") or 0),
-            "model_name": None,
-            "rate_limited": False,
-        }
-
-    if not _allow_llm_call(client_ip):
-        return {
-            "symbol": symbol,
-            "date": date_str,
-            "locale": loc,
-            "note": _build_deterministic_date_note(date_str, loc, ctx),
-            "source": "deterministic_fallback",
-            "cached": False,
-            "price_return_1d_pct": ctx.get("return_1d_pct"),
-            "price_return_5d_pct": ctx.get("return_5d_pct"),
-            "headline_count": int(ctx.get("headline_count") or 0),
-            "model_name": None,
-            "rate_limited": True,
-        }
-
     # DB connection is already returned to the pool before awaiting external LLM I/O.
-    note, model_name = await _generate_note_via_llm(date_str, loc, ctx, active_settings)
-    if not note:
-        return {
-            "symbol": symbol,
-            "date": date_str,
-            "locale": loc,
-            "note": _build_deterministic_date_note(date_str, loc, ctx),
-            "source": "deterministic_fallback",
-            "cached": False,
-            "price_return_1d_pct": ctx.get("return_1d_pct"),
-            "price_return_5d_pct": ctx.get("return_5d_pct"),
-            "headline_count": int(ctx.get("headline_count") or 0),
-            "model_name": None,
-            "rate_limited": False,
-        }
-
-    with session_factory() as write_session:
-        try:
-            existing = (
-                write_session.query(CuprumDateNote)
-                .filter(
-                    CuprumDateNote.symbol == symbol,
-                    CuprumDateNote.target_date == date_str,
-                    CuprumDateNote.locale == loc,
-                )
-                .first()
+    result, should_persist = await _resolve_llm_or_fallback_note(
+        symbol=symbol,
+        date_str=date_str,
+        loc=loc,
+        ctx=ctx,
+        client_ip=client_ip,
+        active_settings=active_settings,
+    )
+    if should_persist:
+        with session_factory() as write_session:
+            _upsert_date_note(
+                write_session,
+                symbol=symbol,
+                date_str=date_str,
+                loc=loc,
+                note=result["note"],
+                ctx=ctx,
+                model_name=result["model_name"],
             )
-            if existing is not None:
-                existing.note = note
-                existing.price_return_1d_pct = ctx.get("return_1d_pct")
-                existing.price_return_5d_pct = ctx.get("return_5d_pct")
-                existing.headline_count = int(ctx.get("headline_count") or 0)
-                existing.source_mode = _CACHE_SOURCE_MODE
-                existing.model_name = model_name
-                existing.created_at = datetime.now(timezone.utc)
-            else:
-                write_session.add(
-                    CuprumDateNote(
-                        symbol=symbol,
-                        target_date=date_str,
-                        locale=loc,
-                        note=note,
-                        price_return_1d_pct=ctx.get("return_1d_pct"),
-                        price_return_5d_pct=ctx.get("return_5d_pct"),
-                        headline_count=int(ctx.get("headline_count") or 0),
-                        source_mode=_CACHE_SOURCE_MODE,
-                        model_name=model_name,
-                    )
-                )
-            write_session.commit()
-        except IntegrityError:
-            write_session.rollback()
-        except Exception as exc:
-            write_session.rollback()
-            logger.warning("Failed to cache CuprumDateNote for %s %s (%s): %s", symbol, date_str, loc, exc)
-
-    return {
-        "symbol": symbol,
-        "date": date_str,
-        "locale": loc,
-        "note": note,
-        "source": "llm",
-        "cached": False,
-        "price_return_1d_pct": ctx.get("return_1d_pct"),
-        "price_return_5d_pct": ctx.get("return_5d_pct"),
-        "headline_count": int(ctx.get("headline_count") or 0),
-        "model_name": model_name,
-        "rate_limited": False,
-    }
+    return result

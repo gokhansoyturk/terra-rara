@@ -114,32 +114,45 @@ const VsnEncoderSection = memo(function VsnEncoderSection({
         <span className="cm-font-mono">{t('focus.topCount', { count: topEncoder.length })}</span>
       </div>
 
-      {/* 100% Proportional Stacked Attribution Ribbon (Vercel / Linear DNA — zero speedometers) */}
-      {totalWeight > 0 && (
-        <div
-          className="cm-attr-ribbon"
-          role="group"
-          aria-label={t('focus.ribbonAria')}
-          data-testid="encoder-attribution-ribbon"
-        >
-          {topEncoder.map((entry, idx) => {
-            const w = Math.max(0, finiteNumber(entry.weight) ?? 0);
-            const sharePct = (w / totalWeight) * 100;
-            if (sharePct <= 0.2) return null;
-            const color = ATTRIBUTION_COLORS[idx % ATTRIBUTION_COLORS.length];
-            return (
+      {/* Proportional Stacked Model-Focus Ribbon (shows "Other features" when Top-K sum < 1) */}
+      {totalWeight > 0 && (() => {
+        const showOther = totalWeight < 0.995;
+        const otherWeight = showOther ? Math.max(0, 1 - totalWeight) : 0;
+        const denom = showOther ? 1 : totalWeight;
+        return (
+          <div
+            className="cm-attr-ribbon"
+            role="group"
+            aria-label={t('focus.ribbonAria')}
+            data-testid="encoder-attribution-ribbon"
+          >
+            {topEncoder.map((entry, idx) => {
+              const w = Math.max(0, finiteNumber(entry.weight) ?? 0);
+              const sharePct = (w / denom) * 100;
+              if (sharePct <= 0.2) return null;
+              const color = ATTRIBUTION_COLORS[idx % ATTRIBUTION_COLORS.length];
+              return (
+                <span
+                  key={`seg-${entry.feature || idx}`}
+                  className={clsx('cm-attr-ribbon__seg', hoveredIdx === idx && 'is-active', hoveredIdx !== null && hoveredIdx !== idx && 'is-dimmed')}
+                  style={{ flexGrow: sharePct, background: color }}
+                  title={`${localizeFeatureLabel(entry.feature, entry.label, readyLocale)}: ${fmt.pct(w, 1)}`}
+                  onMouseEnter={() => setHoveredIdx(idx)}
+                  onMouseLeave={() => setHoveredIdx(null)}
+                />
+              );
+            })}
+            {showOther && otherWeight > 0.002 && (
               <span
-                key={`seg-${entry.feature || idx}`}
-                className={clsx('cm-attr-ribbon__seg', hoveredIdx === idx && 'is-active', hoveredIdx !== null && hoveredIdx !== idx && 'is-dimmed')}
-                style={{ flexGrow: sharePct, background: color }}
-                title={`${localizeFeatureLabel(entry.feature, entry.label, readyLocale)}: ${fmt.pct(w, 1)}`}
-                onMouseEnter={() => setHoveredIdx(idx)}
-                onMouseLeave={() => setHoveredIdx(null)}
+                className={clsx('cm-attr-ribbon__seg', hoveredIdx !== null && 'is-dimmed')}
+                style={{ flexGrow: otherWeight * 100, background: 'rgba(148, 163, 184, 0.22)' }}
+                title={`${t('focus.otherFeatures')}: ${fmt.pct(otherWeight, 1)}`}
+                data-testid="encoder-attribution-other"
               />
-            );
-          })}
-        </div>
-      )}
+            )}
+          </div>
+        );
+      })()}
 
       {/* Full-row translucent fill bars (Anthropic Transformer Circuits DNA) */}
       <div className="cm-focus-vsn-rows">
@@ -334,7 +347,6 @@ const AttentionProfileSection = memo(function AttentionProfileSection({
   rankByIndex,
   waveGeometry,
   attentionHeading,
-  stepDayNumber,
   windowStart,
   windowEnd,
 }: {
@@ -346,7 +358,6 @@ const AttentionProfileSection = memo(function AttentionProfileSection({
   rankByIndex: Map<number, number>;
   waveGeometry: WaveGeometry | null;
   attentionHeading: string;
-  stepDayNumber: number | null;
   windowStart: string | null;
   windowEnd: string | null;
 }) {
@@ -484,7 +495,7 @@ const AttentionProfileSection = memo(function AttentionProfileSection({
       <div className="flex items-center justify-between px-1 text-[11px] font-mono text-slate-400 cm-tabular" aria-hidden="true">
         <span>{windowStart || `-${attentionBars.length}${t('chart.daySuffix')}`}</span>
         <span className="tracking-wider uppercase text-slate-500">{t('focus.average')}</span>
-        <span className="font-semibold text-[#dda174]">{stepDayNumber ? t('focus.dayNum', { day: stepDayNumber }) : t('chart.horizonChart')}</span>
+        <span className="font-semibold text-[#dda174]">{windowEnd || t('focus.latestSession')}</span>
       </div>
 
       {peakSessions.length > 0 && (
@@ -775,7 +786,6 @@ export const ModelFocusPanel = memo(function ModelFocusPanel({
           rankByIndex={rankByIndex}
           waveGeometry={waveGeometry}
           attentionHeading={attentionHeading}
-          stepDayNumber={stepDayNumber}
           windowStart={windowStart}
           windowEnd={windowEnd}
         />

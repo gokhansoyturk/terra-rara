@@ -1297,6 +1297,37 @@ def get_commentary(
         tft_payload=tft_payload,
     )
 
+    model_stance: Optional[str] = None
+    if isinstance(tft_payload, dict):
+        tactical = tft_payload.get("tactical_5d")
+        if isinstance(tactical, dict) and tactical.get("enabled"):
+            if tactical.get("signal_active"):
+                tac_s = str(tactical.get("stance") or "").strip().upper()
+                model_stance = tac_s if tac_s in {"BULLISH", "BEARISH", "NEUTRAL"} else None
+            else:
+                model_stance = "NEUTRAL"
+        else:
+            raw_dir = str(tft_payload.get("direction") or "").strip().upper()
+            model_stance = raw_dir if raw_dir in {"BULLISH", "BEARISH", "NEUTRAL"} else None
+
+    commentary_age_hours: Optional[float] = None
+    is_stale = False
+    if result and result.get("generated_at"):
+        try:
+            gen_dt = datetime.fromisoformat(str(result["generated_at"]).replace("Z", "+00:00"))
+            if gen_dt.tzinfo is None:
+                gen_dt = gen_dt.replace(tzinfo=timezone.utc)
+            commentary_age_hours = max(0.0, (datetime.now(timezone.utc) - gen_dt).total_seconds() / 3600.0)
+            is_stale = commentary_age_hours > 24.0
+            if isinstance(tft_payload, dict) and tft_payload.get("generated_at"):
+                tft_dt = datetime.fromisoformat(str(tft_payload["generated_at"]).replace("Z", "+00:00"))
+                if tft_dt.tzinfo is None:
+                    tft_dt = tft_dt.replace(tzinfo=timezone.utc)
+                if (tft_dt - gen_dt).total_seconds() > 6 * 3600.0:
+                    is_stale = True
+        except Exception:
+            commentary_age_hours = None
+
     if result:
         return {
             "symbol": symbol,
@@ -1304,6 +1335,10 @@ def get_commentary(
             "error": None,
             "generated_at": result["generated_at"],
             "ai_stance": result.get("ai_stance", "NEUTRAL"),
+            "stance_basis": "news_sentiment",
+            "model_stance": model_stance,
+            "commentary_age_hours": round(commentary_age_hours, 2) if commentary_age_hours is not None else None,
+            "is_stale": is_stale,
             "generation_mode": result.get("generation_mode", "unknown"),
             "model_name": result.get("model_name"),
             "fallback_reason": result.get("fallback_reason"),
@@ -1318,6 +1353,10 @@ def get_commentary(
             "error": "No commentary available. Commentary is generated after pipeline runs.",
             "generated_at": None,
             "ai_stance": "NEUTRAL",
+            "stance_basis": "news_sentiment",
+            "model_stance": model_stance,
+            "commentary_age_hours": None,
+            "is_stale": False,
             "generation_mode": "unavailable",
             "model_name": None,
             "fallback_reason": "not_generated",
@@ -2462,7 +2501,7 @@ def get_sentiment_summary(
     days: int = Query(default=7, ge=1, le=30, description="Trend window in days"),
     recent_limit: int = Query(default=6, ge=1, le=20, description="Recent headlines to include"),
 ):
-    from sqlalchemy import desc, func, or_
+    from sqlalchemy import case, desc, func, or_
 
     # The label is the product's classification of the index (shared balance
     # band): the dashboard renders it next to the raw number, and every other
@@ -2497,11 +2536,19 @@ def get_sentiment_summary(
 
         # ---- 2) Component breakdown from NewsSentimentV2 (same window) ----
         # Published date lives on NewsRaw, so we join processed → raw.
+        active_settings = get_settings()
+        rel_min = float(getattr(active_settings, "sentiment_relevance_min", 0.35))
         component_rows = (
             session.query(
                 func.avg(NewsSentimentV2.impact_score_llm).label("avg_llm"),
                 func.avg(NewsSentimentV2.finbert_pos - NewsSentimentV2.finbert_neg).label("avg_finbert"),
                 func.avg(NewsSentimentV2.rule_sign).label("avg_rule"),
+                func.avg(
+                    case(
+                        (NewsSentimentV2.relevance_score >= rel_min, NewsSentimentV2.final_score),
+                        else_=None,
+                    )
+                ).label("avg_final_eligible"),
                 func.avg(NewsSentimentV2.confidence_calibrated).label("avg_conf"),
                 func.avg(NewsSentimentV2.relevance_score).label("avg_rel"),
                 func.count(NewsSentimentV2.id).label("n"),
@@ -2512,7 +2559,7 @@ def get_sentiment_summary(
                 NewsRaw.published_at >= window_start,
                 NewsRaw.published_at <= now,
                 NewsProcessed.duplicate_of_id.is_(None),
-                NewsSentimentV2.horizon_days == max(1, int(get_settings().sentiment_horizon_days)),
+                NewsSentimentV2.horizon_days == max(1, int(active_settings.sentiment_horizon_days)),
                 or_(
                     NewsSentimentV2.event_type.is_(None),
                     NewsSentimentV2.event_type != "non_copper",
@@ -2533,18 +2580,21 @@ def get_sentiment_summary(
             avg_confidence = float(latest_v2.avg_confidence or 0.0) if latest_v2.avg_confidence is not None else None
             source = SentimentSummarySource.DAILY_V2.value
         elif component_rows and component_rows.n and component_rows.n > 0:
-            # No daily aggregate yet — fall back to rolling per-article avg
-            llm = float(component_rows.avg_llm or 0.0)
-            fb = float(component_rows.avg_finbert or 0.0)
-            rule = float(component_rows.avg_rule or 0.0)
-            index_val = 0.5 * llm + 0.3 * fb + 0.2 * rule
+            # No daily aggregate yet — fall back to eligible V2 final_score mean
+            if component_rows.avg_final_eligible is not None:
+                index_val = float(component_rows.avg_final_eligible)
+            else:
+                index_val = 0.0
             avg_confidence = float(component_rows.avg_conf or 0.0)
             source = SentimentSummarySource.ROLLING_V2.value
         else:
-            # Last-ditch fallback: legacy DailySentiment (bounded <= now to prevent future leak)
+            # Last-ditch fallback: legacy DailySentiment bounded to requested window
             legacy = (
                 session.query(DailySentiment)
-                .filter(DailySentiment.date <= now)
+                .filter(
+                    DailySentiment.date >= window_start,
+                    DailySentiment.date <= now,
+                )
                 .order_by(DailySentiment.date.desc())
                 .first()
             )
@@ -2613,17 +2663,12 @@ def get_sentiment_summary(
 
         catalyst_radar = build_catalyst_radar(session, now=now)
 
+        from app.sentiment import compute_sentiment_context
+
         prior_vals = [float(r.sentiment_index or 0.0) for r in v2_rows[:-1][-5:]]
-        sentiment_momentum_5d = (
-            round(float(index_val) - (sum(prior_vals) / len(prior_vals)), 4)
-            if prior_vals
-            else 0.0
-        )
-        crowding_regime = (
-            "CROWDED_BULLISH"
-            if float(index_val) >= 0.30
-            else ("CROWDED_BEARISH" if float(index_val) <= -0.30 else "BALANCED")
-        )
+        sent_ctx = compute_sentiment_context(float(index_val), prior_vals)
+        sentiment_momentum_5d = sent_ctx["sentiment_momentum_5d"]
+        crowding_regime = sent_ctx["crowding_regime"]
 
         return {
             "index": round(float(index_val), 4),
@@ -2640,7 +2685,7 @@ def get_sentiment_summary(
             "signal_context": {
                 "sentiment_momentum_5d": sentiment_momentum_5d,
                 "crowding_regime": crowding_regime,
-                "contrarian_caution": bool(abs(float(index_val)) >= 0.30),
+                "contrarian_caution": sent_ctx["contrarian_caution"],
                 "copper_articles_window": int(component_rows.n or 0),
             },
             "trend": trend_7d,

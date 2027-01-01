@@ -60,7 +60,6 @@ import {
   type CuprumSpriteState,
 } from '../utils/cuprumSpriteMachine';
 import {
-  buildCuprumBriefing,
   synthesizeCommentaryFromTelemetry,
   type CuprumTelemetrySnapshot,
 } from '../utils/cuprumVoice';
@@ -701,19 +700,10 @@ export function CuprumCompanionPanel({
       effectiveLongTerm,
       effectiveSentiment,
       readyLocale,
-    );
-    const briefing = buildCuprumBriefing(
-      effectiveCommentary,
-      effectiveExplain,
-      effectiveTftAnalysis,
       telemetry,
-      effectiveLongTerm,
-      effectiveSentiment,
-      readyLocale,
     );
     return {
       ...built,
-      briefing,
       telemetry,
     };
   }, [
@@ -891,15 +881,23 @@ export function CuprumCompanionPanel({
   const effectiveCtx = useMemo(() => {
     const prefix = `${readyLocale}:`;
     const merged: Record<string, string> = {};
+    let hasOnDemandForLocale = false;
     for (const [k, v] of Object.entries(onDemandMemoryNotes)) {
       if (k.startsWith(prefix) && v) {
         merged[k.slice(prefix.length)] = v;
+        hasOnDemandForLocale = true;
       }
     }
     if (ctx.memoryNotes) {
       Object.assign(merged, ctx.memoryNotes);
     }
-    return Object.keys(merged).length > 0 ? { ...ctx, memoryNotes: merged } : ctx;
+    return Object.keys(merged).length > 0
+      ? {
+          ...ctx,
+          memoryNotes: merged,
+          ...(hasOnDemandForLocale ? { memoryNotesLocalized: true } : {}),
+        }
+      : ctx;
   }, [ctx, onDemandMemoryNotes, readyLocale]);
 
   useEffect(() => {

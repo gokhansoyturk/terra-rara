@@ -58,6 +58,36 @@ _LEVEL_TOKENS = frozenset(
     }
 )
 
+# Stationary/bounded/zero-crossing tokens that must always use absolute deltas.
+_STATIONARY_TOKENS = frozenset(
+    {
+        "spread",
+        "ratio",
+        "zscore",
+        "z",
+        "diff",
+        "ret",
+        "ret1",
+        "ret2",
+        "ret5",
+        "ret10",
+        "ret20",
+        "return",
+        "stretch",
+        "lead",
+        "clv",
+        "rsi",
+        "slope",
+        "corr",
+        "beta",
+        "pct",
+        "chg",
+        "change",
+        "mom",
+        "momentum",
+    }
+)
+
 _NOTES = (
     "Model focus only: variable-selection (VSN) weights and attention weights show where the "
     "TFT-ASRO model looked inside the latest encoder window. They are raw, pre-calibration "
@@ -106,6 +136,8 @@ def _recent_kind(feature: str, category: str) -> Optional[str]:
     if category == "Embedding" or "emb_" in lowered or category == "Calendar" or lowered == "day_of_week":
         return None
     tokens = re.split(r"[^a-z0-9]+", lowered)
+    if any(token in _STATIONARY_TOKENS for token in tokens):
+        return "abs"
     if any(token in _LEVEL_TOKENS for token in tokens):
         return "pct"
     return "abs"

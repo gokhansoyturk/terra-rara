@@ -507,7 +507,7 @@ def test_tft_xai_block_is_injected_into_openrouter_prompt(monkeypatch):
     prompt = captured["prompt"]
     assert "TFT-ASRO 5-DAY PRIMARY HORIZON & XAI FOCUS (PRE-CALIBRATION, NON-CAUSAL):" in prompt
     assert "T+1 next-day simple-return" in prompt
-    assert "5-day cumulative log-return" in prompt
+    assert "5-day simple-return outlook (converted from the internal cumulative log-return target)" in prompt
     assert "Never merge, conflate, or re-label the two horizons" in prompt
     assert "+0.0212" in prompt
     assert "q10 -0.0100" in prompt

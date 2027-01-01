@@ -638,6 +638,7 @@ function composeReplyTr(
       return joinWithin(parts);
     }
     case 'drivers': {
+      if (ctx.cuprumDaily?.drivers_reply) return joinWithin([ctx.cuprumDaily.drivers_reply], 260);
       const cast = b.drivers;
       if (cast.length === 0) {
         return 'Henüz adını koyacak kadar yüksek bir ses yok. Yalnızca uğultu.';
@@ -701,19 +702,19 @@ function composeReplyTr(
       const [lead, second, third] = cast;
       if (ctx.mood === 'molten_bull') {
         const parts = [
-          `${lead.label} şu an ateşin ${fmtPctTr(lead.weightPct)} kadarını yutuyor, ${directionWord(lead.direction)}.`,
+          `${lead.label}, kalibrasyon öncesi model odağının ${fmtPctTr(lead.weightPct)} kadarını tutuyor (nedensellik kanıtı değil), ${directionWord(lead.direction)}.`,
         ];
         if (second) parts.push(`Arkasında ${second.label} ${fmtPctTr(second.weightPct)} alıyor.`);
-        if (third) parts.push(`${third.label} ise ${fmtPctTr(third.weightPct)}. Isı buradan geliyor.`);
-        return joinWithin(parts);
+        if (third) parts.push(`${third.label} ise ${fmtPctTr(third.weightPct)}.`);
+        return joinWithin(parts, 260);
       }
       if (ctx.mood === 'patina_bear') {
         const parts = [
-          `Baş ağrımın ${fmtPctTr(lead.weightPct)} kadarı ${lead.label}. Ağır nem gibi ${directionWord(lead.direction)}.`,
+          `${lead.label}, kalibrasyon öncesi model odağının ${fmtPctTr(lead.weightPct)} kadarını tutuyor (nedensellik kanıtı değil), ${directionWord(lead.direction)}.`,
         ];
         if (second) parts.push(`${fmtPctTr(second.weightPct)} kadarı da ${second.label}.`);
-        if (third) parts.push(`Ve ${fmtPctTr(third.weightPct)} ${third.label}. Eklemlerimi yoruyor.`);
-        return joinWithin(parts);
+        if (third) parts.push(`Ve ${fmtPctTr(third.weightPct)} ${third.label}.`);
+        return joinWithin(parts, 260);
       }
       const parts = [
         `Tellerde net sayılar uğulduyor: ${lead.label} model odağının ${fmtPctTr(lead.weightPct)} kadarını tutuyor.`,
@@ -826,14 +827,12 @@ function resolveNodeTr(
   runtime: CuprumRuntime,
 ): ResolvedCuprumNode | null {
   // Never leak English cuprumDaily / memoryNotes overrides into Turkish mode;
-  // only honor them when marked `cuprumDailyLocalized` (from translations.tr).
-  const trCtx: CuprumContext = ctx.cuprumDailyLocalized
-    ? ctx
-    : {
-        ...ctx,
-        cuprumDaily: null,
-        memoryNotes: null,
-      };
+  // preserve localized on-demand Turkish memoryNotes via `memoryNotesLocalized`.
+  const trCtx: CuprumContext = {
+    ...ctx,
+    cuprumDaily: ctx.cuprumDailyLocalized ? ctx.cuprumDaily : null,
+    memoryNotes: ctx.memoryNotesLocalized || ctx.cuprumDailyLocalized ? ctx.memoryNotes : null,
+  };
 
   if (nodeId.startsWith('memory:')) {
     const dateKey = nodeId.slice('memory:'.length).trim();
@@ -841,7 +840,7 @@ function resolveNodeTr(
     if (localizedNote) {
       return {
         id: nodeId,
-        speech: joinWithin([localizedNote]),
+        speech: joinWithin([localizedNote], 260),
         action: `Ocak hafızasında ${dateKey} izini sürüyor.`,
         choices: [
           { id: 'mem-drivers', label: 'Tellerini neler çekiyor?', next: 'drivers', effect: 'curious' },

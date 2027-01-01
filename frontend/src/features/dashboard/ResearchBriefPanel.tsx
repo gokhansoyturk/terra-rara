@@ -80,7 +80,7 @@ function inferCuprumTopic(text: string): string {
     return 'sense-worry';
   }
   if (/(kuyruk|tail|asimetri|skew|breakout|kırılım|outlook|görünüm|sürge|surge)/i.test(lower)) {
-    return 'outlook';
+    return 'driver-outlook';
   }
   return 'drivers';
 }
@@ -125,8 +125,15 @@ export const ResearchBriefPanel = memo(function ResearchBriefPanel({
       ? Math.max(4, Math.min(100, Math.round(dominant.severity_score * 100)))
       : null;
   const extraClusters = (catalystRadar?.active_clusters ?? []).slice(0, 3);
-  const localizedWarning = formatCatalystWarning(catalystRadar, readyLocale, t);
+  const localizedWarning = formatCatalystWarning(catalystRadar, readyLocale, t, { compact: true });
   const localizedExhaustion = formatCatalystExhaustion(catalystRadar, readyLocale, t);
+  const briefPredatesCatalyst = Boolean(
+    commentary?.generated_at &&
+      catalystRadar?.status === 'CATALYST_ACTIVE' &&
+      catalystRadar.dominant_cluster?.latest_published_at &&
+      Date.parse(catalystRadar.dominant_cluster.latest_published_at) > Date.parse(commentary.generated_at),
+  );
+  const showStaleBrief = Boolean(commentary?.is_stale || briefPredatesCatalyst);
   const showBodyWarning = Boolean(
     localizedWarning &&
       (!catalystRadar?.exhaustion_warning || localizedWarning !== localizedExhaustion),
@@ -161,8 +168,13 @@ export const ResearchBriefPanel = memo(function ResearchBriefPanel({
         <div className="cm-brief-header-meta">
           {commentary?.ai_stance && (
             <span className={clsx('cm-brief-stance cm-tabular', stanceToneClass(commentary.ai_stance))}>
-              {commentary.ai_stance === 'BULLISH' ? '▲ ' : commentary.ai_stance === 'BEARISH' ? '▼ ' : '■ '}
+              {t('brief.newsTone')}: {commentary.ai_stance === 'BULLISH' ? '▲ ' : commentary.ai_stance === 'BEARISH' ? '▼ ' : '■ '}
               {localizeStance(commentary.ai_stance, readyLocale, t)}
+            </span>
+          )}
+          {showStaleBrief && (
+            <span className="cm-brief-source" data-testid="brief-stale-badge">
+              {t('brief.staleBrief')}
             </span>
           )}
           {commentary && <span className="cm-brief-source">{sourceBadgeLabel(commentary, t)}</span>}

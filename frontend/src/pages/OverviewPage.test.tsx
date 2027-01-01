@@ -688,7 +688,7 @@ describe('OverviewPage 4-tab cockpit, horizon separation, Radar & Ask Cuprum int
 
     // Cuprum closed by default on workspace; Ask Cuprum prompt pill opens it directly
     expect(screen.queryByTestId('cuprum-companion-stage')).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: /Ask Cuprum: What's driving copper\?/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Ask Cuprum: What's the model watching\?/i }));
     const cuprumStage = await screen.findByTestId('cuprum-companion-stage', {}, { timeout: 12_000 });
     expect(cuprumStage).toHaveAttribute('data-minimized', 'false');
 

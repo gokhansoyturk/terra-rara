@@ -162,7 +162,7 @@ describe('approved waves 1-5 upgrades', () => {
     };
     render(<NewsCard item={item} onSelect={vi.fn()} />);
 
-    expect(screen.getByText('Supply Shock')).toBeVisible();
+    expect(screen.getByText('Supply Disruption')).toBeVisible();
     expect(screen.getByText('+0.78')).toBeVisible();
     const tickers = screen.getAllByTestId('news-ecosystem-ticker').map((el) => el.textContent);
     expect(tickers).toEqual(expect.arrayContaining(['FCX', 'LME', 'HG=F']));

@@ -30,6 +30,7 @@ import {
   useExplain,
   useHistory,
   useLivePrice,
+  useLongTermOutlook,
   useSentimentSummary,
   useTFTAnalysis,
   useTftModelSummary,
@@ -96,6 +97,7 @@ export const OverviewPage = () => {
   const explainQuery = useExplain(DEFAULT_COPPER_SYMBOL);
   const commentaryQuery = useCommentary(DEFAULT_COPPER_SYMBOL);
   const livePriceQuery = useLivePrice();
+  const longTermOutlookQuery = useLongTermOutlook(COPPER_INSTRUMENT.canonicalSymbol);
   const sentimentSummary = useSentimentSummary(7, 6);
   const tftSummary = useTftModelSummary(DEFAULT_COPPER_SYMBOL);
 
@@ -372,16 +374,24 @@ export const OverviewPage = () => {
       ? Math.max(3, Math.min(97, ((0 - tftWeeklyQ10) / (tftWeeklyQ90 - tftWeeklyQ10)) * 100))
       : null;
 
+  const cuprumConviction = tacticalActive
+    ? ((tactical5d?.risk_reward_ratio ?? 0) >= 1.5 ? 'high' : 'medium')
+    : (tftDegraded ? null : 'low');
+  const cuprumHasHardError = Boolean(
+    loadErrors.commentary && loadErrors.forecast && !tftAnalysis && !sentimentSummary.data,
+  );
+  const cuprumError =
+    loadErrors.commentary && !tftAnalysis && !sentimentSummary.data ? loadErrors.commentary : null;
   const cuprumTelemetry = useMemo(
     () => ({
       activeSymbol: COPPER_INSTRUMENT.canonicalSymbol,
-      trendPct: quoteChange?.percent ?? (tftReturn != null ? tftReturn * 100 : null),
-      conviction: tftRiskLevel ?? null,
+      trendPct: tftReturn != null ? tftReturn * 100 : (quoteChange?.percent ?? null),
+      conviction: cuprumConviction,
       confidenceScore: tftWeeklyDa ?? null,
       sentimentScore: newsSentimentIndex ?? null,
       regime: tftDegraded ? 'degraded' : tftSignalDir ?? tftDirection ?? null,
       isStale: tftBaselineIsStale,
-      hasError: Object.keys(loadErrors).length > 0,
+      hasError: cuprumHasHardError,
       quote: {
         symbol: COPPER_INSTRUMENT.canonicalSymbol,
         price: quotePrice,
@@ -395,21 +405,25 @@ export const OverviewPage = () => {
       },
       forecast: tftAnalysis,
       sentiment: sentimentSummary.data ?? null,
+      longTermOutlook: longTermOutlookQuery.data ?? null,
       commentary,
       explain,
       tftAnalysis,
       loading: commentaryLoading || isInitialLoad,
-      error: loadErrors.commentary || loadErrors.explain || null,
+      error: cuprumError,
     }),
     [
       commentary,
       commentaryLoading,
+      cuprumConviction,
+      cuprumError,
+      cuprumHasHardError,
       explain,
       isInitialLoad,
       lastLiveUpdateAt,
       latestHistoryPrice,
       livePrice,
-      loadErrors,
+      longTermOutlookQuery.data,
       newsSentimentIndex,
       quoteChange?.delta,
       quoteChange?.percent,
@@ -421,7 +435,6 @@ export const OverviewPage = () => {
       tftDirection,
       tftReferenceDate,
       tftReturn,
-      tftRiskLevel,
       tftSignalDir,
       tftWeeklyDa,
     ],

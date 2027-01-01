@@ -18,6 +18,7 @@ import math
 from collections import Counter
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Optional
+from zoneinfo import ZoneInfo
 
 import numpy as np
 from sqlalchemy import case
@@ -32,6 +33,8 @@ _IGNORED_EVENT_TYPES: frozenset[str] = frozenset({"non_copper", "mixed_unclear",
 _MIN_BASELINE_DAYS: int = 7
 _BASELINE_WEEKDAYS: int = 20
 _QUERY_LOOKBACK_DAYS: int = 34
+_NY_TZ = ZoneInfo("America/New_York")
+_CLUSTER_NEUTRAL_BAND: float = 0.10
 _EXHAUSTION_MESSAGE: str = (
     "Supply-disruption headlines are crowded relative to recent baseline — "
     "historically linked to elevated two-way volatility and sell-the-news "
@@ -147,42 +150,71 @@ def _derive_volatility_risk_tier(
 
 def _compute_baseline_signals(
     *,
-    all_weekdays: set[date],
-    pub_by_day: dict[date, set[str]],
-    sent_by_day: dict[date, list[float]],
-    copper_by_day: Counter[date],
-    supply_by_day: Counter[date],
-    window_start_date: date,
-    now_date: date,
+    base_weekdays: set[date],
+    base_pub_by_day: dict[date, set[str]],
+    base_sent_by_day: dict[date, list[float]],
+    base_copper_by_day: Counter[date],
+    base_supply_by_day: Counter[date],
+    act_weekdays: set[date],
+    act_pub_by_day: dict[date, set[str]],
+    act_sent_by_day: dict[date, list[float]],
+    act_copper_by_day: Counter[date],
+    act_supply_by_day: Counter[date],
+    window_start_ny_date: date,
+    now_ny_date: date,
     active_pub_all: set[str],
     act_sent_72h: list[float],
     act_copper_72h: int,
     act_supply_72h: int,
     total_high_impact: int,
 ) -> dict[str, Any]:
-    """Compute strictly causal weekday-aware publisher burst, dispersion, and supply share z-scores."""
+    """Compute strictly causal NY-session weekday publisher burst, dispersion, and supply share z-scores."""
     signals = _empty_baseline_signals()
-    sorted_base_days = sorted(d for d in all_weekdays if d < window_start_date)[
+    sorted_base_days = sorted(d for d in base_weekdays if d < window_start_ny_date)[
         -_BASELINE_WEEKDAYS:
     ]
-    active_weekdays = sorted(
-        d for d in all_weekdays if window_start_date <= d <= now_date
+    active_weekdays = sorted(d for d in act_weekdays if d <= now_ny_date)
+    completed_active = [d for d in active_weekdays if d < now_ny_date]
+    full_active = [d for d in active_weekdays if window_start_ny_date < d < now_ny_date]
+    today_active = now_ny_date if now_ny_date in active_weekdays else None
+    start_boundary_active = (
+        window_start_ny_date
+        if window_start_ny_date in active_weekdays and window_start_ny_date != now_ny_date
+        else None
     )
 
-    # 1. Cross-publisher breadth burst (weekday baseline vs active weekday mean).
+    # 1. Cross-publisher breadth burst (NY completed weekday baseline vs active weekday mean;
+    # exclude decaying 72h-old start boundary tail from pinning burst_z high, while applying
+    # max() strictly to today's intraday session so fresh spikes surface immediately).
     base_pub_counts = [
-        float(len(pub_by_day[d]))
+        float(len(base_pub_by_day[d]))
         for d in sorted_base_days
-        if pub_by_day.get(d)
+        if base_pub_by_day.get(d)
     ]
     if len(base_pub_counts) >= _MIN_BASELINE_DAYS:
-        act_pub_counts = [
-            float(len(pub_by_day[d]))
-            for d in active_weekdays
-            if pub_by_day.get(d)
+        full_pub_counts = [
+            float(len(act_pub_by_day[d]))
+            for d in full_active
+            if act_pub_by_day.get(d)
         ]
-        if act_pub_counts:
-            act_pub_mean = float(np.mean(act_pub_counts))
+        today_pub_count = (
+            float(len(act_pub_by_day[today_active]))
+            if today_active is not None and act_pub_by_day.get(today_active)
+            else None
+        )
+        start_pub_count = (
+            float(len(act_pub_by_day[start_boundary_active]))
+            if start_boundary_active is not None and act_pub_by_day.get(start_boundary_active)
+            else None
+        )
+        if full_pub_counts:
+            act_pub_mean = float(np.mean(full_pub_counts))
+            if today_pub_count is not None:
+                act_pub_mean = max(act_pub_mean, today_pub_count)
+        elif today_pub_count is not None:
+            act_pub_mean = today_pub_count
+        elif start_pub_count is not None:
+            act_pub_mean = start_pub_count
         elif active_pub_all:
             act_pub_mean = float(len(active_pub_all))
         else:
@@ -195,15 +227,18 @@ def _compute_baseline_signals(
 
     # 2. Cross-article sentiment disagreement (daily std of copper final_score).
     base_disps = [
-        float(np.std(sent_by_day[d]))
+        float(np.std(base_sent_by_day[d]))
         for d in sorted_base_days
-        if len(sent_by_day.get(d, ())) >= 2
+        if len(base_sent_by_day.get(d, ())) >= 2
     ]
-    act_disps = [
-        float(np.std(sent_by_day[d]))
-        for d in active_weekdays
-        if len(sent_by_day.get(d, ())) >= 2
+    comp_disps = [
+        float(np.std(act_sent_by_day[d]))
+        for d in completed_active
+        if len(act_sent_by_day.get(d, ())) >= 2
     ]
+    act_disps = list(comp_disps)
+    if today_active is not None and len(act_sent_by_day.get(today_active, ())) >= 2:
+        act_disps.append(float(np.std(act_sent_by_day[today_active])))
     if not act_disps and len(act_sent_72h) >= 2:
         act_disps = [float(np.std(act_sent_72h))]
     if len(base_disps) >= _MIN_BASELINE_DAYS and act_disps:
@@ -217,15 +252,20 @@ def _compute_baseline_signals(
 
     # 3. Volume-invariant supply-disruption share surge vs trailing weekday baseline.
     base_sup_shares = [
-        float(supply_by_day[d]) / float(copper_by_day[d])
+        float(base_supply_by_day[d]) / float(base_copper_by_day[d])
         for d in sorted_base_days
-        if copper_by_day[d] >= 1
+        if base_copper_by_day[d] >= 1
     ]
-    act_sup_shares = [
-        float(supply_by_day[d]) / float(copper_by_day[d])
-        for d in active_weekdays
-        if copper_by_day[d] >= 1
+    comp_sup_shares = [
+        float(act_supply_by_day[d]) / float(act_copper_by_day[d])
+        for d in completed_active
+        if act_copper_by_day[d] >= 1
     ]
+    act_sup_shares = list(comp_sup_shares)
+    if today_active is not None and act_copper_by_day[today_active] >= 1:
+        act_sup_shares.append(
+            float(act_supply_by_day[today_active]) / float(act_copper_by_day[today_active])
+        )
     if len(base_sup_shares) >= _MIN_BASELINE_DAYS and (act_sup_shares or act_copper_72h >= 1):
         act_sup_share = (
             float(np.mean(act_sup_shares))
@@ -323,11 +363,17 @@ def build_catalyst_radar(
     buckets: dict[str, list[dict[str, Any]]] = {}
     total_high_impact = 0
 
-    all_weekdays: set[date] = set()
-    pub_by_day: dict[date, set[str]] = {}
-    sent_by_day: dict[date, list[float]] = {}
-    copper_by_day: Counter[date] = Counter()
-    supply_by_day: Counter[date] = Counter()
+    base_weekdays: set[date] = set()
+    base_pub_by_day: dict[date, set[str]] = {}
+    base_sent_by_day: dict[date, list[float]] = {}
+    base_copper_by_day: Counter[date] = Counter()
+    base_supply_by_day: Counter[date] = Counter()
+
+    act_weekdays: set[date] = set()
+    act_pub_by_day: dict[date, set[str]] = {}
+    act_sent_by_day: dict[date, list[float]] = {}
+    act_copper_by_day: Counter[date] = Counter()
+    act_supply_by_day: Counter[date] = Counter()
 
     active_pub_all: set[str] = set()
     act_sent_72h: list[float] = []
@@ -366,20 +412,32 @@ def build_catalyst_radar(
         scores_finite = math.isfinite(llm_imp) and math.isfinite(final_sc)
         is_copper_rel = rel >= 0.50 and ev not in {"non_copper", ""}
 
-        # Weekday-filtered baseline & active daily tracking (excludes Sat/Sun dilution).
-        if pub_dt.weekday() < 5:
-            d = pub_dt.date()
-            all_weekdays.add(d)
-            pub_by_day.setdefault(d, set()).add(source_key)
-            if is_copper_rel:
-                copper_by_day[d] += 1
-                if ev == "supply_disruption":
-                    supply_by_day[d] += 1
-                if math.isfinite(final_sc):
-                    sent_by_day.setdefault(d, []).append(final_sc)
-
+        # NY-session weekday separation: strictly separate baseline (< window_start)
+        # from active window (>= window_start) to avoid pre-window day bleed.
+        pub_ny = pub_dt.astimezone(_NY_TZ)
         if pub_dt < window_start:
+            if pub_ny.weekday() < 5:
+                d = pub_ny.date()
+                base_weekdays.add(d)
+                base_pub_by_day.setdefault(d, set()).add(source_key)
+                if is_copper_rel:
+                    base_copper_by_day[d] += 1
+                    if ev == "supply_disruption":
+                        base_supply_by_day[d] += 1
+                    if math.isfinite(final_sc):
+                        base_sent_by_day.setdefault(d, []).append(final_sc)
             continue
+
+        if pub_ny.weekday() < 5:
+            d = pub_ny.date()
+            act_weekdays.add(d)
+            act_pub_by_day.setdefault(d, set()).add(source_key)
+            if is_copper_rel:
+                act_copper_by_day[d] += 1
+                if ev == "supply_disruption":
+                    act_supply_by_day[d] += 1
+                if math.isfinite(final_sc):
+                    act_sent_by_day.setdefault(d, []).append(final_sc)
 
         # Active 0-72h tracking includes weekend wires so Monday morning catches Sunday shocks.
         active_pub_all.add(source_key)
@@ -439,7 +497,11 @@ def build_catalyst_radar(
             + 0.15 * min(distinct_sources / 3.0, 1.0)
             + 0.15 * (1.0 if n24 > 0 else 0.4),
         )
-        direction = "BULLISH" if avg_imp >= 0.0 else "BEARISH"
+        direction = (
+            "BULLISH"
+            if avg_imp > _CLUSTER_NEUTRAL_BAND
+            else ("BEARISH" if avg_imp < -_CLUSTER_NEUTRAL_BAND else "NEUTRAL")
+        )
         label = EVENT_TYPE_LABELS.get(ev, ev.replace("_", " ").title())
         latest_dt = max(x["published_at"] for x in items)
 
@@ -470,6 +532,7 @@ def build_catalyst_radar(
                 "article_count_72h": n72,
                 "article_count_24h": n24,
                 "distinct_sources": distinct_sources,
+                "distinct_sources_24h": distinct_sources_24h,
                 "avg_impact": round(float(avg_imp), 3),
                 "max_abs_impact": round(float(max_abs_imp), 3),
                 "avg_relevance": round(float(avg_rel), 3),
@@ -492,13 +555,18 @@ def build_catalyst_radar(
     )
 
     baseline_signals = _compute_baseline_signals(
-        all_weekdays=all_weekdays,
-        pub_by_day=pub_by_day,
-        sent_by_day=sent_by_day,
-        copper_by_day=copper_by_day,
-        supply_by_day=supply_by_day,
-        window_start_date=window_start.date(),
-        now_date=now_utc.date(),
+        base_weekdays=base_weekdays,
+        base_pub_by_day=base_pub_by_day,
+        base_sent_by_day=base_sent_by_day,
+        base_copper_by_day=base_copper_by_day,
+        base_supply_by_day=base_supply_by_day,
+        act_weekdays=act_weekdays,
+        act_pub_by_day=act_pub_by_day,
+        act_sent_by_day=act_sent_by_day,
+        act_copper_by_day=act_copper_by_day,
+        act_supply_by_day=act_supply_by_day,
+        window_start_ny_date=window_start.astimezone(_NY_TZ).date(),
+        now_ny_date=now_utc.astimezone(_NY_TZ).date(),
         active_pub_all=active_pub_all,
         act_sent_72h=act_sent_72h,
         act_copper_72h=act_copper_72h,

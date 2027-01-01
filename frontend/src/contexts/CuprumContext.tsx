@@ -295,12 +295,14 @@ function writeStoredBoolean(key: string, value: boolean): void {
   }
 }
 
-function isTftAnalysisPayload(value: unknown): value is TFTAnalysisResponse {
+export function isTftAnalysisPayload(value: unknown): value is TFTAnalysisResponse {
   return (
     typeof value === 'object' &&
     value !== null &&
-    'horizon_days' in value &&
-    'prediction_log_return' in value
+    ('prediction' in value ||
+      'weekly_forecast' in value ||
+      'primary_forecast_return' in value ||
+      'model_type' in value)
   );
 }
 

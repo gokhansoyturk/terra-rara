@@ -233,7 +233,8 @@ _TFT_FRAMEWORK_INSTRUCTIONS = (
     "historical attention memory anchor dates into RISKS, OPPORTUNITIES, and SYNTHESIS\n"
     "   - Frame driver weights and attention dates strictly as model focus (\"where the network "
     "looked\"): pre-calibration and non-causal, never causal proof or a guarantee\n"
-    "   - Keep the TFT-ASRO 5-day cumulative log-return horizon separate from the XGBoost "
+    "   - Keep the TFT-ASRO 5-day primary horizon (published as simple returns converted "
+    "from the internal cumulative log-return target) separate from the XGBoost "
     "T+1 next-day simple-return horizon in every statement"
 )
 
@@ -295,7 +296,12 @@ def build_memory_anchor_context(
         return {}
 
     from datetime import date as date_cls, datetime, time, timedelta, timezone
-    from app.models import NewsArticle, NewsRaw, PriceBar
+    from sqlalchemy import and_, or_
+    from app.models import NewsArticle, NewsProcessed, NewsRaw, NewsSentimentV2, PriceBar
+    try:
+        resolved_horizon = max(1, int(get_settings().sentiment_horizon_days))
+    except Exception:
+        resolved_horizon = 5
 
     try:
         parsed_dates = [date_cls.fromisoformat(d) for d in anchor_dates]
@@ -378,11 +384,25 @@ def build_memory_anchor_context(
                             if avg_vol > 0:
                                 entry["vol_ratio"] = round(float(vol_px) / avg_vol, 2)
 
-            win_start = datetime.combine(anchor_date, time.min, tzinfo=timezone.utc) - timedelta(hours=24)
-            win_end = datetime.combine(anchor_date, time.max, tzinfo=timezone.utc) + timedelta(hours=24)
+            center_dt = datetime.combine(anchor_date, time(12, 0), tzinfo=timezone.utc)
+            win_start = center_dt - timedelta(hours=24)
+            win_end = center_dt + timedelta(hours=24)
             raw_news_rows = (
                 session.query(NewsRaw)
-                .filter(NewsRaw.published_at >= win_start, NewsRaw.published_at <= win_end)
+                .outerjoin(NewsProcessed, NewsProcessed.raw_id == NewsRaw.id)
+                .outerjoin(
+                    NewsSentimentV2,
+                    and_(
+                        NewsSentimentV2.news_processed_id == NewsProcessed.id,
+                        NewsSentimentV2.horizon_days == resolved_horizon,
+                    ),
+                )
+                .filter(
+                    NewsRaw.published_at >= win_start,
+                    NewsRaw.published_at <= win_end,
+                    or_(NewsProcessed.id.is_(None), NewsProcessed.duplicate_of_id.is_(None)),
+                    or_(NewsSentimentV2.id.is_(None), NewsSentimentV2.event_type.is_(None), NewsSentimentV2.event_type != "non_copper"),
+                )
                 .order_by(NewsRaw.published_at.desc())
                 .limit(12)
                 .all()
@@ -437,12 +457,14 @@ def _build_tft_xai_prompt_block(
         (
             "- Horizon separation rule: the XGBoost inputs above describe the T+1 next-day "
             "simple-return horizon; the TFT-ASRO signals below describe the primary 5-day "
-            "cumulative log-return horizon. Never merge, conflate, or re-label the two horizons."
+            "simple-return outlook (converted from the internal cumulative log-return target). "
+            "Never merge, conflate, or re-label the two horizons."
         )
         if has_legacy_xgb
         else (
             "- Active primary horizon: the TFT-ASRO signals below describe the primary 5-day "
-            "cumulative log-return horizon. Never mention a retired next-day simple-return model."
+            "simple-return outlook (converted from the internal cumulative log-return target). "
+            "Never mention a retired next-day simple-return model."
         )
     )
     lines = [
@@ -452,7 +474,7 @@ def _build_tft_xai_prompt_block(
 
     if isinstance(tft_digest, dict):
         horizon_label = (
-            tft_digest.get("horizon_label") or "5-day cumulative log return (primary)"
+            tft_digest.get("horizon_label") or "5-day simple return (from internal log-return target)"
         )
         lines.append(f"- TFT-ASRO 5-day primary horizon: {horizon_label}.")
         reference_price_date = tft_digest.get("reference_price_date")
@@ -477,7 +499,7 @@ def _build_tft_xai_prompt_block(
         direction = tft_summary.get("direction") or "unavailable"
         risk_level = tft_summary.get("risk_level") or "unavailable"
         lines.append(
-            "- 5-day primary forecast (cumulative log return): "
+            "- 5-day primary forecast (5-day simple return): "
             f"{_format_finite_number(primary_return)}{return_pct}; "
             f"q10 {_format_finite_number(tft_summary.get('primary_forecast_q10'))}; "
             f"q90 {_format_finite_number(tft_summary.get('primary_forecast_q90'))}; "
@@ -1320,24 +1342,20 @@ def _build_commentary_template_fallback(
             current_price, baseline_price, predicted_price
         )
     elif tft_primary_line:
-        if predicted_price is not None and baseline_price is not None:
+        if baseline_price is not None:
             price_line = (
-                f"5-day target price: ${predicted_price:.4f} from the finite baseline "
-                f"${baseline_price:.4f}; the live display price"
+                f"Reference baseline close is ${baseline_price:.4f}; frame the 5-day view "
+                "around the calibrated 80% swing range rather than a single dollar target"
                 + (
-                    f" is ${current_price:.4f} and is a separate observation."
+                    f" (live display price is ${current_price:.4f} as a separate observation)."
                     if current_price is not None
-                    else " is unavailable."
+                    else "."
                 )
-            )
-        elif predicted_price is not None:
-            price_line = (
-                f"5-day target price: ${predicted_price:.4f}, though its "
-                "finite baseline metadata is unavailable."
             )
         else:
             price_line = (
-                "5-day target price is unavailable because no finite reference close was available."
+                "Reference baseline metadata is unavailable; frame the 5-day view around "
+                "the calibrated 80% return band rather than a single dollar target."
             )
 
     if tft_primary_line:
@@ -1815,6 +1833,120 @@ def _parse_commentary_payload(content: str) -> tuple[str, str, Optional[dict]]:
     return stance, commentary, cuprum_daily
 
 
+_RAW_LEAK_RE = re.compile(
+    r"\b(?:return_1d_pct|return_5d_pct|dist_sma20_pct|intraday_range_pct|vol_ratio|"
+    r"SCCO_EMA_20|hg_vol26|z_dir|z_phys|rv20|har_vol5|vol_regime_gate|"
+    r"tabm_quantile_return|lme_stock_pctl_3y|DX_Y_NYB_[A-Za-z0-9_]+|HG_F_[A-Za-z0-9_]+)\b"
+)
+_DOLLAR_NUM_RE = re.compile(r"\$(\d+(?:\.\d+)?)")
+_BULL_MOVE_RE = re.compile(r"\b(?:rallied|surged|jumped|rose|yükseldi|sıçradı|arttı)\b", re.IGNORECASE)
+_BEAR_MOVE_RE = re.compile(r"\b(?:dropped|fell|slipped|plunged|geriledi|düştü)\b", re.IGNORECASE)
+_NUANCE_MOVE_RE = re.compile(
+    r"\b(?:pullback|pause|bounce|despite|within|inside|counter|rağmen|içinde|düzeltme|tepki|geri çekilme)\b",
+    re.IGNORECASE,
+)
+
+
+def _validate_commentary_output(
+    commentary: str,
+    cuprum_daily: Optional[dict[str, Any]],
+    *,
+    current_price: Optional[float] = None,
+    baseline_price: Optional[float] = None,
+    memory_anchor_context: Optional[dict[str, dict]] = None,
+) -> tuple[str, Optional[dict[str, Any]]]:
+    """Post-LLM numeric, identifier-leak, and memory-note sign validator.
+
+    Raises ``ValueError`` when the main commentary leaks raw internal field names,
+    scratchpad JSON markers, or out-of-band dollar hallucinations (>40% off ref).
+    Drops only offending individual ``memory_notes`` entries so valid commentary
+    is preserved.
+    """
+    marker = "\n\nCUPRUM DIALOGUE:\n"
+    body_text = commentary.split(marker, 1)[0] if marker in commentary else commentary
+    if _RAW_LEAK_RE.search(body_text):
+        raise ValueError("Post-LLM validation failed: leaked internal field identifier")
+    if '"scratchpad"' in body_text or "Draft notes:" in body_text:
+        raise ValueError("Post-LLM validation failed: scratchpad artifact in commentary")
+
+    ref_px: Optional[float] = None
+    for candidate in (current_price, baseline_price):
+        if isinstance(candidate, (int, float)) and math.isfinite(float(candidate)) and float(candidate) > 0:
+            ref_px = float(candidate)
+            break
+    if ref_px is not None:
+        for match in _DOLLAR_NUM_RE.finditer(body_text):
+            try:
+                val = float(match.group(1))
+            except (TypeError, ValueError):
+                continue
+            if abs(val - ref_px) / ref_px > 0.40:
+                raise ValueError(
+                    f"Post-LLM validation failed: out-of-band dollar hallucination (${val:.2f} vs ref ${ref_px:.2f})"
+                )
+
+    cuprum_dirty = False
+    if isinstance(cuprum_daily, dict):
+        sanitized_daily = dict(cuprum_daily)
+        for slot_key in (
+            "greeting",
+            "drivers_reply",
+            "outlook_reply",
+            "worry_reply",
+            "board_read_reply",
+            "long_term_reply",
+            "catalyst_reply",
+            "headline",
+        ):
+            slot_val = sanitized_daily.get(slot_key)
+            if isinstance(slot_val, str) and ("$" in slot_val or _RAW_LEAK_RE.search(slot_val)):
+                logger.warning("Dropping cuprum_daily.%s: leaked $ or raw field identifier", slot_key)
+                sanitized_daily.pop(slot_key, None)
+                cuprum_dirty = True
+
+        if isinstance(sanitized_daily.get("memory_notes"), dict):
+            cleaned_notes: dict[str, str] = {}
+            anchor_map = memory_anchor_context if isinstance(memory_anchor_context, dict) else {}
+            for d_key, note_val in sanitized_daily["memory_notes"].items():
+                note_str = str(note_val or "").strip()
+                if not note_str:
+                    continue
+                if "$" in note_str or _RAW_LEAK_RE.search(note_str):
+                    logger.warning("Dropping memory_note for %s: leaked $ or raw field", d_key)
+                    continue
+                anchor = anchor_map.get(d_key)
+                ret1 = anchor.get("return_1d_pct") if isinstance(anchor, dict) else None
+                if isinstance(ret1, (int, float)) and math.isfinite(float(ret1)):
+                    has_nuance = bool(_NUANCE_MOVE_RE.search(note_str))
+                    if float(ret1) <= -0.5 and _BULL_MOVE_RE.search(note_str) and not has_nuance:
+                        logger.warning("Dropping memory_note for %s: sign inversion (ret1=%.2f%%)", d_key, float(ret1))
+                        continue
+                    if float(ret1) >= 0.5 and _BEAR_MOVE_RE.search(note_str) and not has_nuance:
+                        logger.warning("Dropping memory_note for %s: sign inversion (ret1=%.2f%%)", d_key, float(ret1))
+                        continue
+                cleaned_notes[d_key] = note_str
+
+            if cleaned_notes != sanitized_daily["memory_notes"]:
+                if cleaned_notes:
+                    sanitized_daily["memory_notes"] = cleaned_notes
+                else:
+                    sanitized_daily.pop("memory_notes", None)
+                cuprum_dirty = True
+
+        if cuprum_dirty:
+            non_mood_keys = [k for k in sanitized_daily if k != "mood"]
+            if non_mood_keys:
+                cuprum_daily = sanitized_daily
+                if marker in commentary:
+                    head = commentary.split(marker, 1)[0]
+                    commentary = f"{head}{marker}{json.dumps(cuprum_daily, ensure_ascii=False)}"
+            else:
+                cuprum_daily = None
+                if marker in commentary:
+                    commentary = commentary.split(marker, 1)[0]
+    return commentary, cuprum_daily
+
+
 async def _generate_commentary_and_stance(
     *,
     current_price: Optional[float],
@@ -1870,12 +2002,6 @@ async def _generate_commentary_and_stance(
 
     current_price_text = f"{current_price:.4f}" if current_price is not None else "unavailable"
     baseline_price_text = f"{baseline_price:.4f}" if baseline_price is not None else "unavailable"
-    predicted_price_text = f"{predicted_price:.4f}" if predicted_price is not None else "unavailable"
-    live_gap_text = (
-        f"{(predicted_price / current_price) - 1.0:.6f}"
-        if current_price not in (None, 0) and predicted_price is not None
-        else "unavailable"
-    )
     tft_block = _build_tft_xai_prompt_block(
         tft_summary,
         tft_digest,
@@ -2025,15 +2151,29 @@ An object containing daily in-character companion dialogue for Cuprum ("Külçe 
             )
             try:
                 stance, commentary, cuprum_daily = _parse_commentary_payload(ifm_content)
+                commentary, cuprum_daily = _validate_commentary_output(
+                    commentary,
+                    cuprum_daily,
+                    current_price=current_price,
+                    baseline_price=baseline_price,
+                    memory_anchor_context=memory_anchor_context,
+                )
             except Exception as parse_exc:
                 if get_configured_api_keys(settings):
                     logger.warning(
-                        "IFM commentary JSON parse failed (%s), attempting repair: %s",
+                        "IFM commentary JSON parse/validation failed (%s), attempting repair: %s",
                         type(parse_exc).__name__,
                         parse_exc,
                     )
                     repaired, _ = await _repair_commentary(ifm_content)
                     stance, commentary, cuprum_daily = _parse_commentary_payload(repaired)
+                    commentary, cuprum_daily = _validate_commentary_output(
+                        commentary,
+                        cuprum_daily,
+                        current_price=current_price,
+                        baseline_price=baseline_price,
+                        memory_anchor_context=memory_anchor_context,
+                    )
                 else:
                     raise
 
@@ -2115,6 +2255,13 @@ An object containing daily in-character companion dialogue for Cuprum ("Külçe 
 
         try:
             stance, commentary, cuprum_daily = _parse_commentary_payload(content)
+            commentary, cuprum_daily = _validate_commentary_output(
+                commentary,
+                cuprum_daily,
+                current_price=current_price,
+                baseline_price=baseline_price,
+                memory_anchor_context=memory_anchor_context,
+            )
             logger.info("AI commentary generated successfully (%s chars)", len(commentary))
             return CommentaryGenerationResult(
                 commentary,
@@ -2126,9 +2273,16 @@ An object containing daily in-character companion dialogue for Cuprum ("Külçe 
                 cuprum_daily=cuprum_daily,
             )
         except Exception as parse_exc:
-            logger.warning("Commentary JSON parse failed, attempting repair: %s", parse_exc)
+            logger.warning("Commentary JSON parse/validation failed, attempting repair: %s", parse_exc)
             repaired, repair_data = await _repair_commentary(content)
             stance, commentary, cuprum_daily = _parse_commentary_payload(repaired)
+            commentary, cuprum_daily = _validate_commentary_output(
+                commentary,
+                cuprum_daily,
+                current_price=current_price,
+                baseline_price=baseline_price,
+                memory_anchor_context=memory_anchor_context,
+            )
             repair_meta = repair_data.get("_coppermind", {})
             actual_model = (
                 repair_meta.get("actual_model")
@@ -2306,7 +2460,24 @@ def _build_turkish_fallback_translation(
     ]
 
     opportunities: list[str] = []
-    if predicted_price is not None and baseline_price is not None:
+    if has_tft:
+        if baseline_price is not None:
+            price_line = (
+                f"Referans kapanış ${_fmt_tr_num(baseline_price, 4)}; 5 günlük görünüm tek bir "
+                "dolar hedefi yerine kalibre edilmiş %80 salınım bandı üzerinden okunmalıdır"
+                + (
+                    f" (canlı fiyat ${_fmt_tr_num(current_price, 4)} ayrı bir gözlemdir)."
+                    if current_price is not None
+                    else "."
+                )
+            )
+        else:
+            price_line = (
+                "Geçerli referans kapanış bulunamadı; 5 günlük görünüm tek bir dolar hedefi "
+                "yerine kalibre edilmiş %80 getiri bandı üzerinden okunmalıdır."
+            )
+        opportunities.append(price_line)
+    elif predicted_price is not None and baseline_price is not None:
         price_line = (
             f"Referans fiyat ${_fmt_tr_num(baseline_price, 4)} üzerinden model hedefi ${_fmt_tr_num(predicted_price, 4)}"
             + (
@@ -2639,7 +2810,6 @@ def save_commentary_to_db(
     """
     from .models import AICommentary
 
-    settings = get_settings()
     translations_serialized = (
         json.dumps(translations, ensure_ascii=False)
         if isinstance(translations, dict) and translations

@@ -65,7 +65,8 @@ export function localeLower(value: string, locale: Locale): string {
 
 export function formatInt(locale: Locale, value: unknown): string {
   if (!isFiniteNumber(value)) return '—';
-  return getNumberFormatter(locale, { maximumFractionDigits: 0 }).format(Math.trunc(value));
+  const rounded = Math.round(value);
+  return getNumberFormatter(locale, { maximumFractionDigits: 0 }).format(rounded === 0 ? 0 : rounded);
 }
 
 export function formatNumber(
@@ -75,7 +76,7 @@ export function formatNumber(
   options?: { signed?: boolean; useGrouping?: boolean },
 ): string {
   if (!isFiniteNumber(value)) return '—';
-  const threshold = 10 ** -(digits + 1);
+  const threshold = 0.5 * 10 ** -digits;
   const normalized = Math.abs(value) < threshold ? 0 : value;
   const formatted = getNumberFormatter(locale, {
     minimumFractionDigits: digits,
@@ -88,12 +89,14 @@ export function formatNumber(
 
 export function formatPrice(locale: Locale, value: unknown, digits = 2): string {
   if (!isFiniteNumber(value)) return '—';
+  const threshold = 0.5 * 10 ** -digits;
+  const normalized = Math.abs(value) < threshold ? 0 : value;
   const num = getNumberFormatter(locale, {
     minimumFractionDigits: digits,
     maximumFractionDigits: digits,
     useGrouping: true,
-  }).format(value);
-  return `$${num}`;
+  }).format(Math.abs(normalized));
+  return normalized < 0 ? `-$${num}` : `$${num}`;
 }
 
 export function formatPercent(
@@ -105,7 +108,7 @@ export function formatPercent(
   if (!isFiniteNumber(value)) return '—';
   const isRatio = options?.isRatio ?? true;
   const pct = isRatio ? value * 100 : value;
-  const threshold = 10 ** -(digits + 1);
+  const threshold = 0.5 * 10 ** -digits;
   const normalized = Math.abs(pct) < threshold ? 0 : pct;
   const ratio = normalized / 100;
   const formatted = getNumberFormatter(locale, {

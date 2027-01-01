@@ -1091,7 +1091,7 @@ async def _execute_pipeline_stages_v2(
                 baseline_price = prediction.get("reference_price")
                 baseline_price_date = prediction.get("reference_price_date")
                 price_basis = (
-                    "5-day cumulative return"
+                    "5-day simple return (from internal cumulative log-return target)"
                     if report.get("primary_horizon") == "5D"
                     else prediction.get("return_basis")
                 )
@@ -1259,26 +1259,34 @@ async def _execute_pipeline_stages_v2(
             sentiment_context: Optional[dict] = None
             try:
                 from app.models import DailySentimentV2
+                from app.sentiment import compute_sentiment_context
+                from pipelines.market_calendar import assign_market_date, market_close_utc
 
+                now_utc = datetime.now(timezone.utc)
+                today_market_date = assign_market_date(now_utc)
+                daily_upper = market_close_utc(today_market_date)
                 v2_recent = (
                     session.query(DailySentimentV2)
+                    .filter(DailySentimentV2.date <= daily_upper)
                     .order_by(DailySentimentV2.date.desc())
                     .limit(6)
                     .all()
                 )
-                mom5 = None
-                if len(v2_recent) >= 2 and v2_recent[0].sentiment_index is not None and v2_recent[-1].sentiment_index is not None:
-                    mom5 = round(float(v2_recent[0].sentiment_index) - float(v2_recent[-1].sentiment_index), 4)
-                crowding = (
-                    "CROWDED_BULLISH"
-                    if sentiment_index >= 0.30
-                    else ("CROWDED_BEARISH" if sentiment_index <= -0.30 else "BALANCED")
-                )
-                sentiment_context = {
-                    "crowding_regime": crowding,
-                    "contrarian_caution": bool(abs(sentiment_index) >= 0.30),
-                    "sentiment_momentum_5d": mom5,
-                }
+                prior_rows = []
+                for row in v2_recent:
+                    r_dt = getattr(row, "date", None)
+                    if r_dt is None:
+                        continue
+                    r_date = r_dt.date() if isinstance(r_dt, datetime) else r_dt
+                    if r_date == today_market_date:
+                        continue
+                    prior_rows.append(row)
+                prior_vals = [
+                    float(row.sentiment_index)
+                    for row in reversed(prior_rows[:5])
+                    if row.sentiment_index is not None
+                ]
+                sentiment_context = compute_sentiment_context(float(sentiment_index), prior_vals)
             except Exception as sent_ctx_exc:
                 logger.debug(f"[run_id={run_id}] Stage 6 sentiment crowding unavailable: {sent_ctx_exc}")
 

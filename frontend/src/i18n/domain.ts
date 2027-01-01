@@ -233,6 +233,10 @@ export function localizeVerdict(verdict: string | null | undefined, locale: Loca
 
 export function localizeGateNote(note: string, locale: Locale): string {
   if (locale === 'en') return note;
+  const ltMatch = note.match(/^LT\[([0-9]+D)\]\s+(.+)$/i);
+  if (ltMatch) {
+    return `UV[${ltMatch[1].toUpperCase()}] ${localizeGateNote(ltMatch[2], locale)}`;
+  }
   const missingMatch = note.match(/^Missing(?:\/invalid)?\s+([a-z0-9_]+)$/i);
   if (missingMatch) return `Eksik / geçersiz metrik: ${missingMatch[1]}`;
   const outsideMatch = note.match(/^WeeklyPI80=([0-9.-]+)\s+outside\s+\[([0-9.-]+),\s*([0-9.-]+)\]$/i);
@@ -243,11 +247,34 @@ export function localizeGateNote(note: string, locale: Locale): string {
   if (collapseMatch) return `Haftalık büyüklük çökmesi: ${collapseMatch[1]} < ${collapseMatch[2]}`;
   const signCollapse = note.match(/^WeeklySignCollapse=/i);
   if (signCollapse) return `Haftalık işaret çökmesi: ${note.replace(/^WeeklySignCollapse=/i, '')}`;
-  const cmpMatch = note.match(/^(Weekly[A-Za-z0-9]+)=([0-9.-]+)\s*([<>])\s*([0-9.-]+)$/);
-  if (cmpMatch) {
-    return `${cmpMatch[1]}: ${cmpMatch[2]} ${cmpMatch[3]} ${cmpMatch[4]} eşiğini ihlal etti`;
+  const labelMap: Record<string, string> = {
+    T1Sharpe: 'T+1 Sharpe',
+    VR: 'Yayılım Oranı (σ)',
+    CSCV_PBO: 'CSCV PBO',
+    PublicQuantileCrossing: 'Genel Kuantil Kesişimi',
+    WeeklyChristoffersenCC_p: 'Haftalık Christoffersen CC p',
+    WeeklyCRPS: 'Haftalık CRPS',
+    WeeklyFZ0: 'Haftalık FZ0',
+    WeeklyMZBeta: 'Haftalık MZ Beta',
+    WeeklyClarkWest: 'Haftalık Clark-West',
+    WeeklyMultiOffsetNetSharpe4bp: 'Haftalık Çoklu-Kaydırma Net SR (4bp)',
+  };
+  const suffixMap = (s: string) =>
+    s
+      .replace(/worse than naive density/i, 'naif yoğunluktan daha zayıf')
+      .replace(/outside calibration band/i, 'kalibrasyon bandı dışında')
+      .replace(/overfitting risk/i, 'aşırı uyum riski');
+  const namedMatch = note.match(/^([A-Za-z0-9_]+)=([0-9.-]+)\s*([<>]=?|==)\s*([0-9.-]+)(?:\s*[-–—]\s*(.+))?$/);
+  if (namedMatch) {
+    const label = labelMap[namedMatch[1]] ?? namedMatch[1];
+    const extra = namedMatch[5] ? ` (${suffixMap(namedMatch[5].trim())})` : '';
+    return `${label}: ${namedMatch[2]} ${namedMatch[3]} ${namedMatch[4]} eşiğini ihlal etti${extra}`;
   }
-  return note;
+  const cmpMatch = note.match(/^(Weekly[A-Za-z0-9_]+)=([0-9.-]+)\s*([<>])\s*([0-9.-]+)$/);
+  if (cmpMatch) {
+    return `${labelMap[cmpMatch[1]] ?? cmpMatch[1]}: ${cmpMatch[2]} ${cmpMatch[3]} ${cmpMatch[4]} eşiğini ihlal etti`;
+  }
+  return suffixMap(note);
 }
 
 export function localizeGaugeStatus(
@@ -273,6 +300,7 @@ export interface CatalystRadarLike {
     event_type?: string | null;
     label?: string | null;
     distinct_sources?: number | null;
+    distinct_sources_24h?: number | null;
     corroborated?: boolean | null;
   } | null;
 }
@@ -281,17 +309,23 @@ export interface CatalystRadarLike {
  * Build localized Catalyst Radar warning text directly from structured fields
  * (status, regime, dominant_cluster, corroborated, distinct_sources) rather
  * than relying on English sentence regexes.
+ * Pass `{ compact: true }` when the caller already prints the cluster heading and source count.
  */
 export function formatCatalystWarning(
   radar: CatalystRadarLike | null | undefined,
   locale: Locale,
   t: Translator,
+  options?: { compact?: boolean },
 ): string | null {
   if (!radar) return null;
-  if (locale === 'en') return radar.cone_warning_message ?? null;
-
   const dom = radar.dominant_cluster;
   const isCorroborated = Boolean(dom?.corroborated);
+  if (options?.compact && isCorroborated && dom) {
+    const base = t('catalyst.msg.coneGapRisk');
+    return radar.exhaustion_warning ? `${base} ${t('catalyst.msg.whipsawSuffix')}` : base;
+  }
+  if (locale === 'en') return radar.cone_warning_message ?? null;
+
   if (isCorroborated && dom) {
     const label = dom.event_type
       ? localizeEventType(dom.event_type, locale, t).toLocaleLowerCase('tr-TR')
@@ -333,10 +367,27 @@ const FEATURE_SYMBOLS_TR: ReadonlyArray<readonly [string, string]> = [
   ['SI=F', 'Gümüş'],
   ['ALI_F', 'Alüminyum Vadeli'],
   ['ALI=F', 'Alüminyum Vadeli'],
+  ['BZ_F', 'Brent Petrol'],
+  ['BZ=F', 'Brent Petrol'],
+  ['PL_F', 'Platin Vadeli'],
+  ['PL=F', 'Platin Vadeli'],
+  ['PA_F', 'Paladyum Vadeli'],
+  ['PA=F', 'Paladyum Vadeli'],
+  ['NG_F', 'Doğal Gaz Vadeli'],
+  ['NG=F', 'Doğal Gaz Vadeli'],
   ['HBM_TO', 'Hudbay Minerals'],
   ['HBM.TO', 'Hudbay Minerals'],
   ['LUN_TO', 'Lundin Mining'],
   ['LUN.TO', 'Lundin Mining'],
+  ['COPX', 'Bakır Madencileri ETF'],
+  ['PICK', 'Küresel Metal Madencileri ETF'],
+  ['XME', 'Metal ve Madencilik ETF'],
+  ['GDX', 'Altın Madencileri ETF'],
+  ['FCX', 'Freeport-McMoRan'],
+  ['SCCO', 'Southern Copper'],
+  ['RIO', 'Rio Tinto'],
+  ['BHP', 'BHP Group'],
+  ['TECK', 'Teck Resources'],
   ['GXC', 'Çin Büyük Ölçek'],
   ['FXI', 'Çin Büyük Ölçek ETF'],
   ['EEM', 'Gelişen Piyasalar ETF'],
@@ -350,8 +401,11 @@ const FEATURE_SYMBOLS_TR: ReadonlyArray<readonly [string, string]> = [
   ['DBB', 'Baz Metaller ETF'],
   ['DBC', 'Geniş Emtia ETF'],
   ['^TNX', 'ABD 10Y Faizi'],
+  ['TNX', 'ABD 10Y Faizi'],
   ['^VIX', 'VIX Oynaklık'],
+  ['VIX', 'VIX Oynaklık'],
   ['^GSPC', 'S&P 500'],
+  ['GSPC', 'S&P 500'],
 ];
 
 const FEATURE_INDICATORS_TR: Record<string, string> = {
@@ -377,7 +431,7 @@ const FEATURE_INDICATORS_TR: Record<string, string> = {
   metal_pl_spread_10d: 'Platin vs bakır makası (10G)',
   day_of_week: 'Haftanın işlem günü',
   price_sma_ratio: 'Fiyat / 20 günlük ortalama',
-  target: 'Model hedefi (ertesi gün değişimi)',
+  target: 'Model hedefi (getiri)',
 };
 
 const FEATURE_DESCRIPTIONS_TR: Record<string, string> = {

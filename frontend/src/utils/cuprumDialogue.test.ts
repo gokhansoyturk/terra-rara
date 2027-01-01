@@ -491,11 +491,11 @@ describe('cuprumDialogue', () => {
     const bull = resolveCuprumNode('wires', BASE_CONTEXT, runtime);
     expect(bull?.speech).toContain('%');
     expect(bull?.speech).toContain('China ETF momentum');
-    expect(bull?.speech).toMatch(/is eating 20\.0% of the fire/);
+    expect(bull?.speech).toMatch(/holds 20\.0% of pre-calibration model focus \(not causal proof\)/);
     expect(bull?.speech).not.toMatch(/\$|\b(buy|sell|target|price)\b/i);
 
     const bear = resolveCuprumNode('wires', { ...BASE_CONTEXT, mood: 'patina_bear' }, runtime);
-    expect(bear?.speech).toMatch(/20\.0% of my headache is China ETF momentum/);
+    expect(bear?.speech).toMatch(/China ETF momentum holds 20\.0% of pre-calibration model focus \(not causal proof\)/);
 
     const neutral = resolveCuprumNode('wires', { ...BASE_CONTEXT, mood: 'tempered_neutral' }, runtime);
     expect(neutral?.speech).toMatch(/China ETF momentum holds 20\.0% of the model's focus/);

@@ -13,6 +13,7 @@ import {
   type CuprumDataState,
   type CuprumEnergy,
   type CuprumMood,
+  type CuprumTelemetrySnapshot,
   type CuprumVoiceContext,
 } from './cuprumVoice';
 import { getCuprumTrPack } from '../i18n/cuprumRegistry';
@@ -33,8 +34,10 @@ export interface CuprumContext extends CuprumVoiceContext {
   hasBiasWarning: boolean;
   updatedAt: string | null;
   memoryNotes?: Record<string, string> | null;
-  /** True when `cuprumDaily` / `memoryNotes` already match the active locale. */
+  /** True when `cuprumDaily` already matches the active locale. */
   cuprumDailyLocalized?: boolean;
+  /** True when `memoryNotes` already matches the active locale (including on-demand fetches). */
+  memoryNotesLocalized?: boolean;
   attentionSeries?: ExplainAttentionPoint[];
 }
 
@@ -903,12 +906,13 @@ export function buildCuprumContext(
   longTermOutlook: LongTermOutlookResponse | null = null,
   sentiment: SentimentSummary | Record<string, unknown> | object | null = null,
   locale: Locale = 'en',
+  telemetry: CuprumTelemetrySnapshot | null = null,
 ): CuprumContext {
   const companion = commentary?.companion_state ?? null;
   const stance = normalizeStance(
     companion?.stance ?? commentary?.ai_stance ?? tftAnalysis?.direction,
   );
-  const mood = normalizeMood(companion?.mood, stance);
+  let mood = normalizeMood(companion?.mood, stance);
   const volStressRegime = (
     tftAnalysis?.volatility_stress?.regime ??
     tftAnalysis?.weekly_forecast?.volatility_stress?.regime ??
@@ -940,11 +944,22 @@ export function buildCuprumContext(
     commentary,
     explain,
     tftAnalysis,
-    null,
+    telemetry,
     longTermOutlook,
     sentiment,
     locale,
   );
+
+  // Temper roaring bull mood during crowded-bull exhaustion when the 5D model does not confirm BULLISH.
+  const modelBullish = tftAnalysis?.tactical_5d?.enabled
+    ? Boolean(
+        tftAnalysis.tactical_5d.signal_active &&
+          tftAnalysis.tactical_5d.stance?.toUpperCase() === 'BULLISH',
+      )
+    : tftAnalysis?.direction === 'BULLISH';
+  if (briefing.catalyst?.exhaustionWarning && mood === 'molten_bull' && !modelBullish) {
+    mood = 'tempered_neutral';
+  }
 
   return {
     mood,
@@ -968,6 +983,7 @@ export function buildCuprumContext(
     cuprumDaily,
     memoryNotes: cuprumDaily?.memory_notes ?? null,
     cuprumDailyLocalized: locale === 'tr' ? Boolean(trDaily) : true,
+    memoryNotesLocalized: locale === 'tr' ? Boolean(trDaily?.memory_notes) : true,
     attentionSeries: explain?.attention?.series ?? [],
   };
 }
@@ -1021,7 +1037,7 @@ function inferConfidence(
   explain: ExplainResponse | null,
 ): CuprumConfidence {
   const mode = commentary?.generation_mode;
-  if ((mode === 'llm' || mode === 'llm_repaired') && explain) return 'high';
+  if ((mode === 'ifm_k2' || mode === 'llm' || mode === 'llm_repaired') && explain) return 'high';
   if (commentary || explain) return 'medium';
   return 'low';
 }

@@ -15,7 +15,7 @@ read the companion acts on can never disagree.
 from __future__ import annotations
 
 import math
-from typing import Optional
+from typing import Any, Optional, Sequence
 
 __all__ = [
     "SENTIMENT_BALANCE_BAND",
@@ -25,6 +25,7 @@ __all__ = [
     "classify_sentiment",
     "sentiment_direction",
     "is_balanced",
+    "compute_sentiment_context",
 ]
 
 #: An index with |value| <= SENTIMENT_BALANCE_BAND is "Neutral" / balanced.
@@ -37,7 +38,7 @@ BEARISH = "Bearish"
 
 def _finite(value: Optional[float]) -> Optional[float]:
     """Return the value as a finite float, or None when it is not usable."""
-    if value is None:
+    if value is None or isinstance(value, bool):
         return None
     try:
         number = float(value)
@@ -76,3 +77,33 @@ def sentiment_direction(sentiment_index: Optional[float]) -> int:
 def is_balanced(sentiment_index: Optional[float]) -> bool:
     """True when the index sits inside the balance band (no directional read)."""
     return sentiment_direction(sentiment_index) == 0
+
+
+def compute_sentiment_context(
+    current_index: float,
+    prior_indices: Sequence[Optional[float]],
+    crowding_threshold: float = 0.30,
+) -> dict[str, Any]:
+    """Compute canonical sentiment momentum (vs trailing 5 prior sessions) and crowding regime."""
+    cur = _finite(current_index)
+    cur_val = cur if cur is not None else 0.0
+    valid_prior = [
+        val for item in prior_indices
+        if (val := _finite(item)) is not None
+    ][-5:]
+    momentum = (
+        round(cur_val - (sum(valid_prior) / len(valid_prior)), 4)
+        if valid_prior
+        else 0.0
+    )
+    thresh = abs(float(crowding_threshold))
+    crowding = (
+        "CROWDED_BULLISH"
+        if cur_val >= thresh
+        else ("CROWDED_BEARISH" if cur_val <= -thresh else "BALANCED")
+    )
+    return {
+        "sentiment_momentum_5d": momentum,
+        "crowding_regime": crowding,
+        "contrarian_caution": bool(abs(cur_val) >= thresh),
+    }

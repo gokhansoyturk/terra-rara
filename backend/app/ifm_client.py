@@ -141,13 +141,13 @@ async def create_ifm_chat_completion(
         content = str(content or "").strip()
 
     if not content:
-        # Some reasoning models return text in reasoning or reasoning_content
+        # Never harvest chain-of-thought reasoning scratchpads into published content.
         reasoning = message.get("reasoning") or message.get("reasoning_content")
         if isinstance(reasoning, str) and reasoning.strip():
-            logger.info("IFM message content empty but reasoning text present (%s chars); using reasoning", len(reasoning))
-            content = reasoning.strip()
-
-    if not content:
+            logger.warning(
+                "IFM message content empty despite reasoning text (%s chars); rejecting scratchpad",
+                len(reasoning),
+            )
         raise IFMError(f"IFM choice message content was empty (finish_reason={finish_reason})", status_code=status, category="empty_response", model=target_model)
 
     return content, data

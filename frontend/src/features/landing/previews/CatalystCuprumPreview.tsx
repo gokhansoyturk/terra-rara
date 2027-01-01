@@ -28,7 +28,7 @@ export function CatalystCuprumPreview() {
       <div className="cm-stage-frame__head">
         <div className="cm-stage-frame__title">
           <span className="cm-micro-label">{t('preview.cat.kicker')}</span>
-          <h3>IFM K2-Horizon-375B → OpenRouter → FinBERT</h3>
+          <h3>{t('preview.cat.stackTitle')}</h3>
         </div>
         <span className="cm-fixture-label">{t('preview.illustrative')}</span>
       </div>

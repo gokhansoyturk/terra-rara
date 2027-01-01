@@ -221,16 +221,21 @@ export const NewsIntelligencePanel: React.FC<NewsIntelligencePanelProps> = ({
     [sentimentSummary?.catalyst_radar?.active_clusters],
   );
   const corroboratedByEvent = useMemo(() => {
-    const map = new Map<string, number>();
+    const map = new Map<string, { sources: number; windowHours: number }>();
+    const radarWindow = sentimentSummary?.catalyst_radar?.window_hours || 72;
     for (const cluster of catalystClusters) {
-      if (cluster.distinct_sources >= 3 && cluster.event_type) {
+      if (cluster.corroborated && cluster.event_type) {
         const key = cluster.event_type.toLowerCase();
-        const prev = map.get(key) ?? 0;
-        if (cluster.distinct_sources > prev) map.set(key, cluster.distinct_sources);
+        const corrob24h = typeof cluster.distinct_sources_24h === 'number' && cluster.distinct_sources_24h >= 2;
+        const candidate = corrob24h
+          ? { sources: cluster.distinct_sources_24h as number, windowHours: 24 }
+          : { sources: cluster.distinct_sources, windowHours: radarWindow };
+        const prev = map.get(key);
+        if (!prev || candidate.sources > prev.sources) map.set(key, candidate);
       }
     }
     return map;
-  }, [catalystClusters]);
+  }, [catalystClusters, sentimentSummary?.catalyst_radar?.window_hours]);
   const indexTone =
     indexVal == null ? 'cm-tone-neutral' : indexVal > 0.1 ? 'cm-tone-good' : indexVal < -0.1 ? 'cm-tone-bad' : 'cm-tone-neutral';
   const indexLabel = indexVal == null
@@ -479,14 +484,15 @@ export const NewsIntelligencePanel: React.FC<NewsIntelligencePanelProps> = ({
             <ul className="cm-news-wire__rows">
               {items.map((item) => {
                 const evtKey = item.sentiment?.event_type?.toLowerCase() ?? '';
-                const corroboratedSources = evtKey ? corroboratedByEvent.get(evtKey) ?? null : null;
+                const corrob = evtKey ? corroboratedByEvent.get(evtKey) ?? null : null;
                 return (
                 <li key={item.id}>
                   <NewsCard
                     item={item}
                     selected={selectedItem?.id === item.id}
                     onSelect={handleSelectCard}
-                    corroboratedSources={corroboratedSources}
+                    corroboratedSources={corrob?.sources ?? null}
+                    corroboratedWindowHours={corrob?.windowHours ?? null}
                     tickerQuotes={tickerQuotes}
                   />
                 </li>
@@ -630,7 +636,7 @@ export const NewsIntelligencePanel: React.FC<NewsIntelligencePanelProps> = ({
           {catalystClusters.length > 0 ? (
             <ul className="cm-news-cluster-list cm-tabular">
               {catalystClusters.slice(0, 4).map((cluster) => {
-                const isCorroborated = cluster.distinct_sources >= 3;
+                const isCorroborated = Boolean(cluster.corroborated);
                 return (
                 <li
                   key={`${cluster.event_type}-${cluster.label}`}
@@ -638,7 +644,15 @@ export const NewsIntelligencePanel: React.FC<NewsIntelligencePanelProps> = ({
                 >
                   <div className="cm-news-cluster-top">
                     <strong>{cluster.event_type ? localizeEventType(cluster.event_type, readyLocale, t) : cluster.label}</strong>
-                    <span className={cluster.direction === 'BULLISH' ? 'cm-tone-good' : 'cm-tone-bad'}>
+                    <span
+                      className={
+                        cluster.direction === 'BULLISH'
+                          ? 'cm-tone-good'
+                          : cluster.direction === 'BEARISH'
+                            ? 'cm-tone-bad'
+                            : 'cm-tone-neutral'
+                      }
+                    >
                       {fmt.pct(cluster.severity_score, 0)}
                     </span>
                   </div>

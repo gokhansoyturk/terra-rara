@@ -417,13 +417,18 @@ export const Tactical5DTicket = memo(function Tactical5DTicket({
                   )}
                   <span>
                     {(() => {
-                      const localizedWarn = formatCatalystWarning(catalystRadar, readyLocale, t);
+                      const localizedWarn = formatCatalystWarning(catalystRadar, readyLocale, t, { compact: true });
                       const localizedExh = formatCatalystExhaustion(catalystRadar, readyLocale, t);
                       const warnMatchesExhaustion = Boolean(
                         localizedWarn && localizedExh && localizedWarn === localizedExh,
                       );
                       const warnMentionsExhaustion =
                         warnMatchesExhaustion ||
+                        Boolean(localizedWarn?.toLowerCase().includes('exhaustion')) ||
+                        Boolean(localizedWarn?.toLowerCase().includes('crowded')) ||
+                        Boolean(localizedWarn?.toLowerCase().includes('whipsaw')) ||
+                        Boolean(localizedWarn?.toLowerCase().includes('yorgunluğu')) ||
+                        Boolean(localizedWarn?.toLowerCase().includes('testere')) ||
                         Boolean(catalystRadar.cone_warning_message?.toLowerCase().includes('exhaustion')) ||
                         Boolean(catalystRadar.cone_warning_message?.toLowerCase().includes('crowded'));
 
@@ -432,15 +437,26 @@ export const Tactical5DTicket = memo(function Tactical5DTicket({
                         const dcLabel = dc.event_type ? localizeEventType(dc.event_type, readyLocale, t) : dc.label;
                         const isActiveCorroborated =
                           catalystRadar.status === 'CATALYST_ACTIVE' && Boolean(dc.corroborated);
-                        const use24hSources = isActiveCorroborated && dc.article_count_24h > 0;
                         const headingLabel = isActiveCorroborated
                           ? t('ticket.activeCatalyst')
                           : catalystRadar.exhaustion_warning
                             ? t('ticket.crowdedRisk')
                             : t('ticket.newsCatalyst');
-                        const countText = use24hSources
-                          ? `${fmt.int(dc.distinct_sources)} ${t('ticket.sources24h')}`
-                          : `${fmt.int(dc.article_count_72h)} ${t('ticket.reports72h')}`;
+                        let countText: string;
+                        if (isActiveCorroborated && dc.article_count_24h > 0) {
+                          if (finite(dc.distinct_sources_24h)) {
+                            countText =
+                              dc.distinct_sources_24h >= 2
+                                ? `${fmt.int(dc.distinct_sources_24h)} ${t('ticket.sources24h')}`
+                                : `${fmt.int(dc.distinct_sources)} ${t('ticket.sources72h')}`;
+                          } else if (dc.distinct_sources <= dc.article_count_24h && dc.article_count_24h >= 2) {
+                            countText = `${fmt.int(dc.distinct_sources)} ${t('ticket.sources24h')}`;
+                          } else {
+                            countText = `${fmt.int(dc.distinct_sources)} ${t('ticket.sources72h')}`;
+                          }
+                        } else {
+                          countText = `${fmt.int(dc.article_count_72h)} ${t('ticket.reports72h')}`;
+                        }
                         return (
                           <>
                             <strong>

@@ -113,7 +113,7 @@ def _parse_commentary_sections_fallback(
     fallback template ("1." bullets, inline "Summary:"/"Bias warning:").
     """
     bullets: dict[str, list] = {"risks": [], "opportunities": []}
-    prose: dict[str, list] = {"synthesis": [], "summary": [], "bias": []}
+    prose: dict[str, list] = {"synthesis": [], "summary": [], "bias": [], "cuprum": []}
     current: Optional[str] = None
 
     for raw_line in (commentary or "").splitlines():
@@ -312,10 +312,18 @@ def _first_sentences(text: str, count: int) -> str:
 def _resolve_stance(
     commentary_record: Optional[dict], tft_payload: Optional[dict]
 ) -> str:
-    """Prefer the commentary stance; fall back to TFT direction; else NEUTRAL."""
+    """Prefer commentary stance; fall back to tactical 5D stance, then TFT direction."""
     record_stance = (commentary_record or {}).get("ai_stance")
     if isinstance(record_stance, str) and record_stance.strip().upper() in _VALID_STANCES:
         return record_stance.strip().upper()
+
+    tactical = (tft_payload or {}).get("tactical_5d")
+    if isinstance(tactical, dict) and tactical.get("enabled"):
+        if tactical.get("signal_active"):
+            tac_stance = str(tactical.get("stance") or "").strip().upper()
+            if tac_stance in _VALID_STANCES:
+                return tac_stance
+        return "NEUTRAL"
 
     direction = (tft_payload or {}).get("direction")
     if isinstance(direction, str) and direction.strip().upper() in _VALID_STANCES:
@@ -325,10 +333,17 @@ def _resolve_stance(
 
 
 def _resolve_energy(tft_payload: Optional[dict]) -> str:
+    rank = {"calm": 0, "charged": 1, "volatile": 2}
     risk_level = (tft_payload or {}).get("risk_level")
-    if isinstance(risk_level, str):
-        return _RISK_LEVEL_ENERGY.get(risk_level.strip().upper(), "calm")
-    return "calm"
+    base = _RISK_LEVEL_ENERGY.get(risk_level.strip().upper(), "calm") if isinstance(risk_level, str) else "calm"
+
+    vol_stress = (tft_payload or {}).get("volatility_stress")
+    if isinstance(vol_stress, dict) and vol_stress.get("enabled"):
+        regime = str(vol_stress.get("regime") or "").strip().upper()
+        vs_energy = "volatile" if regime == "HIGH_STRESS" else ("charged" if regime == "ELEVATED" else "calm")
+        if rank[vs_energy] > rank[base]:
+            return vs_energy
+    return base
 
 
 def _resolve_confidence_band(

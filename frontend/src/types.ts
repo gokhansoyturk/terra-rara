@@ -240,6 +240,10 @@ export interface CommentaryResponse {
   error: string | null;
   generated_at: string | null;
   ai_stance?: 'BULLISH' | 'NEUTRAL' | 'BEARISH';
+  stance_basis?: string | null;
+  model_stance?: 'BULLISH' | 'BEARISH' | 'NEUTRAL' | string | null;
+  commentary_age_hours?: number | null;
+  is_stale?: boolean;
   generation_mode?: 'llm' | 'llm_repaired' | 'deterministic_fallback' | 'unavailable' | string;
   model_name?: string | null;
   fallback_reason?: string | null;

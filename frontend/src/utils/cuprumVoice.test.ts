@@ -313,12 +313,12 @@ describe('cuprumVoice', () => {
 
   it('delivers exact driver weight percentages and real labels for wires intent', () => {
     const bullSpeech = composeCuprumReply('wires', makeContext({ mood: 'molten_bull' }), RUNTIME);
-    expect(bullSpeech).toContain('Dollar index is eating 31.0% of the fire');
+    expect(bullSpeech).toContain('Dollar index holds 31.0% of pre-calibration model focus (not causal proof)');
     expect(bullSpeech).toContain('China ETF momentum claims 20.0%');
     expect(bullSpeech).not.toMatch(/\$|\b(buy|sell|target)\b/i);
 
     const bearSpeech = composeCuprumReply('wires', makeContext({ mood: 'patina_bear' }), RUNTIME);
-    expect(bearSpeech).toContain('31.0% of my headache is Dollar index');
+    expect(bearSpeech).toContain('Dollar index holds 31.0% of pre-calibration model focus (not causal proof)');
     expect(bearSpeech).toContain('Another 20.0% is China ETF momentum');
 
     const neutralSpeech = composeCuprumReply('wires', makeContext({ mood: 'tempered_neutral' }), RUNTIME);

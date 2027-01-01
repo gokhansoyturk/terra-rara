@@ -19,6 +19,7 @@ interface NewsCardProps {
   onSelect: (item: NewsItem) => void;
   selected?: boolean;
   corroboratedSources?: number | null;
+  corroboratedWindowHours?: number | null;
   tickerQuotes?: ReadonlyMap<string, EcosystemTickerQuote> | null;
 }
 
@@ -63,22 +64,23 @@ function catalystBadgeMeta(
 } | null {
   if (!rawEvent) return null;
   const key = rawEvent.toLowerCase();
+  const label = localizeEventType(rawEvent, locale, t);
   if (key.includes('supply') || key.includes('mine') || key.includes('disruption') || key.includes('strike')) {
-    return { label: t('event.badge.supply'), toneClass: 'cm-cat-badge--supply', Icon: Zap };
+    return { label, toneClass: 'cm-cat-badge--supply', Icon: Zap };
   }
   if (key.includes('tariff') || key.includes('trade') || key.includes('sanction') || key.includes('policy')) {
-    return { label: t('event.badge.policy'), toneClass: 'cm-cat-badge--policy', Icon: Building2 };
+    return { label, toneClass: 'cm-cat-badge--policy', Icon: Building2 };
   }
   if (key.includes('inventory') || key.includes('warehouse') || key.includes('stock')) {
-    return { label: t('event.badge.inventory'), toneClass: 'cm-cat-badge--inventory', Icon: Package };
+    return { label, toneClass: 'cm-cat-badge--inventory', Icon: Package };
   }
   if (key.includes('china') || key.includes('stimulus') || key.includes('demand') || key.includes('pmi')) {
-    return { label: t('event.badge.demand'), toneClass: 'cm-cat-badge--demand', Icon: Globe };
+    return { label, toneClass: 'cm-cat-badge--demand', Icon: Globe };
   }
   if (key.includes('fx') || key.includes('rate') || key.includes('fed') || key.includes('macro')) {
-    return { label: t('event.badge.macro'), toneClass: 'cm-cat-badge--macro', Icon: Activity };
+    return { label, toneClass: 'cm-cat-badge--macro', Icon: Activity };
   }
-  return { label: localizeEventType(rawEvent, locale, t), toneClass: 'cm-cat-badge--default', Icon: Activity };
+  return { label, toneClass: 'cm-cat-badge--default', Icon: Activity };
 }
 
 export const NewsCard: React.FC<NewsCardProps> = React.memo(({
@@ -86,6 +88,7 @@ export const NewsCard: React.FC<NewsCardProps> = React.memo(({
   onSelect,
   selected = false,
   corroboratedSources = null,
+  corroboratedWindowHours = null,
   tickerQuotes = null,
 }) => {
   const { readyLocale, t, fmt } = usePreferences();
@@ -109,7 +112,12 @@ export const NewsCard: React.FC<NewsCardProps> = React.memo(({
   const catalyst = catalystBadgeMeta(sentiment?.event_type, readyLocale, t);
   // Always match ecosystem tickers against original English copy so ticker regexes stay intact in TR mode.
   const tickers = extractEcosystemTickers(item.title, rawReasoning);
-  const isCorroborated = corroboratedSources != null && corroboratedSources >= 3;
+  const isCorroborated = corroboratedSources != null && corroboratedSources >= 2;
+  const impactTone = impactScore !== null
+    ? (sentiment?.label
+      ? (label === 'BULLISH' ? 'is-bull' : label === 'BEARISH' ? 'is-bear' : 'is-flat')
+      : (impactScore >= 0.15 ? 'is-bull' : impactScore <= -0.15 ? 'is-bear' : 'is-flat'))
+    : 'is-flat';
 
   return (
     <button
@@ -143,7 +151,11 @@ export const NewsCard: React.FC<NewsCardProps> = React.memo(({
               <span
                 className="cm-news-corroborated-badge"
                 data-testid="news-corroborated-badge"
-                title={t('news.corroboratedTitle', { count: corroboratedSources })}
+                title={
+                  corroboratedWindowHours != null
+                    ? t('news.corroboratedTitleWindow', { count: corroboratedSources, hours: corroboratedWindowHours })
+                    : t('news.corroboratedTitle', { count: corroboratedSources })
+                }
               >
                 <Radio size={9} aria-hidden="true" />
                 <span>
@@ -233,10 +245,7 @@ export const NewsCard: React.FC<NewsCardProps> = React.memo(({
           <div className="cm-news-wire-row__metrics">
             {impactScore !== null && (
               <span
-                className={clsx(
-                  'cm-news-impact-pill',
-                  impactScore > 0.1 ? 'is-bull' : impactScore < -0.1 ? 'is-bear' : 'is-flat',
-                )}
+                className={clsx('cm-news-impact-pill', impactTone)}
                 title={t('news.impactTitle', { score: fmt.num(impactScore, 2, { useGrouping: false }) })}
               >
                 <span>
