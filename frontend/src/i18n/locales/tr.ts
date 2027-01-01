@@ -194,6 +194,11 @@ export const TR_MESSAGES = {
   'ticket.historicalAvail': 'Tahmin yenilenirken geçmiş fiyatlar görüntülenmeye devam eder.',
   'ticket.delayed': 'Gecikmeli',
   'ticket.delayedTitle': 'Tahmin referans kapanışı {days} takvim günü eski.',
+  'ticket.staleSnapshot': 'Eski anlık görüntü',
+  'ticket.staleReasonsTitle': 'Tahmin anlık görüntüsü yenilenmeli: {reasons}',
+  'ticket.priceStress': 'Fiyat Stresi',
+  'ticket.eventRiskHigh': 'Olay Riski: Yüksek',
+  'ticket.eventRiskElevated': 'Olay Riski: Artmış',
   'ticket.from': 'taban',
   'ticket.anomaly': 'Olağandışı model çıktısı algılandı. Karar almadan önce doğrulama sayfasını inceleyin.',
   'ticket.range80': '%80 Risk Zarfı',
@@ -605,6 +610,8 @@ export const TR_MESSAGES = {
   'lt.dataWindow': '{start} – {end} · {bars} hafta ({years} yıl)',
   'lt.weeklyCommittee': 'Haftalık makro komitesi',
   'lt.asOf': 'Tarih: {date}',
+  'lt.netSharpe4bp': 'Net SR (4bp)',
+  'lt.feedDegraded': 'Eksik akışlar: {feeds}',
 
   // News
   'news.panelAria': 'Haber istihbaratı',

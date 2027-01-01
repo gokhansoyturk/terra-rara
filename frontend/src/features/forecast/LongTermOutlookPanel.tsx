@@ -267,13 +267,13 @@ export function LongTermOutlookPanel({
     activeForecast.display_mode === 'regime_valuation' ||
     (activeForecast.display_mode == null &&
       (activeHorizonKey === '120D' ||
+        activeValidation?.quality_gate_passed === false ||
         (activeValidation != null &&
           (activeValidation.mae_vs_naive_zero > 1.08 ||
-            Math.max(
-              activeValidation.sharpe_ratio,
-              activeValidation.sized_sharpe_ratio ?? activeValidation.sharpe_ratio,
-            ) <= 0 ||
-            (finite(activeValidation.magnitude_ratio) && activeValidation.magnitude_ratio < 0.25)))));
+            (activeValidation.multi_offset_net_sharpe_4bp ??
+              activeValidation.sized_sharpe_ratio ??
+              activeValidation.sharpe_ratio) <= 0 ||
+            (finite(activeValidation.magnitude_ratio) && activeValidation.magnitude_ratio < 0.08)))));
   const valRaw =
     activeForecast.valuation_regime ??
     (activeForecast.stance === 'BULLISH'
@@ -349,31 +349,39 @@ export function LongTermOutlookPanel({
   const scaleMax = rawMax + rawSpan * 0.1;
   const scaleSpan = Math.max(scaleMax - scaleMin, 1e-4);
 
-  const sigmaH =
-    finite(comp.horizon_vol) && comp.horizon_vol > 0
-      ? comp.horizon_vol
-      : Math.max(activeForecast.regime_threshold_pct / 50, 0.04);
-  const baseHalf = spotPx * Math.max(0.012, Math.min(0.28 * sigmaH, 0.055));
-  let balLow = Math.max(q25, spotPx - baseHalf);
-  let balHigh = Math.min(q75, spotPx + baseHalf);
-  const minVisualGap = scaleSpan * 0.05;
-  if (isBearish && q50 < spotPx) {
-    // Bearish target sits cleanly in the LEFT negative (-) zone
-    balLow = Math.max(
-      q50 + Math.min(minVisualGap, (spotPx - q50) * 0.35),
-      Math.min(balLow, spotPx - (spotPx - q50) * 0.35),
-    );
-  } else if (isBullish && q50 > spotPx) {
-    // Bullish target sits cleanly in the RIGHT positive (+) zone
-    balHigh = Math.min(
-      q50 - Math.min(minVisualGap, (q50 - spotPx) * 0.35),
-      Math.max(balHigh, spotPx + (q50 - spotPx) * 0.35),
-    );
-  } else if (!isActiveSignal) {
-    // Neutral / Hold: both origin (Baz) and target (Q50) sit inside the center 0 balance band
-    const pad = scaleSpan * 0.045;
-    balLow = Math.min(balLow, Math.min(spotPx, q50) - pad);
-    balHigh = Math.max(balHigh, Math.max(spotPx, q50) + pad);
+  const hasBackendBalance =
+    finite(activeForecast.balance_band_low) &&
+    finite(activeForecast.balance_band_high) &&
+    activeForecast.balance_band_low < activeForecast.balance_band_high;
+  let balLow: number;
+  let balHigh: number;
+  if (hasBackendBalance) {
+    balLow = activeForecast.balance_band_low!;
+    balHigh = activeForecast.balance_band_high!;
+  } else {
+    const sigmaH =
+      finite(comp.horizon_vol) && comp.horizon_vol > 0
+        ? comp.horizon_vol
+        : Math.max(activeForecast.regime_threshold_pct / 50, 0.04);
+    const baseHalf = spotPx * Math.max(0.012, Math.min(0.28 * sigmaH, 0.055));
+    balLow = Math.max(q25, spotPx - baseHalf);
+    balHigh = Math.min(q75, spotPx + baseHalf);
+    const minVisualGap = scaleSpan * 0.05;
+    if (isBearish && q50 < spotPx) {
+      balLow = Math.max(
+        q50 + Math.min(minVisualGap, (spotPx - q50) * 0.35),
+        Math.min(balLow, spotPx - (spotPx - q50) * 0.35),
+      );
+    } else if (isBullish && q50 > spotPx) {
+      balHigh = Math.min(
+        q50 - Math.min(minVisualGap, (q50 - spotPx) * 0.35),
+        Math.max(balHigh, spotPx + (q50 - spotPx) * 0.35),
+      );
+    } else if (!isActiveSignal) {
+      const pad = scaleSpan * 0.045;
+      balLow = Math.min(balLow, Math.min(spotPx, q50) - pad);
+      balHigh = Math.max(balHigh, Math.max(spotPx, q50) + pad);
+    }
   }
   const zoneBearEndPct = Math.max(14, Math.min(62, positionOnRange(balLow, scaleMin, scaleMax)));
   const zoneBalEndPct = Math.max(zoneBearEndPct + 20, Math.min(86, positionOnRange(balHigh, scaleMin, scaleMax)));
@@ -422,9 +430,15 @@ export function LongTermOutlookPanel({
               </span>
             ) : (
               <span>
-                Sharpe{' '}
-                <strong className={activeValidation.sharpe_ratio >= 0 ? 'cm-tone-good' : 'cm-tone-bad'}>
-                  {fmt.num(activeValidation.sharpe_ratio, 2)}
+                {finite(activeValidation.multi_offset_net_sharpe_4bp) ? t('lt.netSharpe4bp') : 'Sharpe'}{' '}
+                <strong
+                  className={
+                    (activeValidation.multi_offset_net_sharpe_4bp ?? activeValidation.sharpe_ratio) >= 0
+                      ? 'cm-tone-good'
+                      : 'cm-tone-bad'
+                  }
+                >
+                  {fmt.num(activeValidation.multi_offset_net_sharpe_4bp ?? activeValidation.sharpe_ratio, 2)}
                 </strong>
               </span>
             )}
@@ -652,33 +666,53 @@ export function LongTermOutlookPanel({
               <small>{formatSignedDecimalReturn(activeForecast.return_q75)}</small>
             </div>
           </div>
-          {activeForecast.invalidation_trigger && (() => {
-            const invBear = isBearish || (activeForecast.stance === 'NEUTRAL' && valRaw === 'OVERVALUED');
-            const invBull = isBullish || (activeForecast.stance === 'NEUTRAL' && valRaw === 'UNDERVALUED');
-            const alignedDir = invBear ? 'BEARISH' : invBull ? 'BULLISH' : null;
-            const drivers = activeForecast.key_drivers ?? [];
-            const rawInv = activeForecast.invalidation_trigger.trim();
-            const extractedDriver =
-              rawInv.match(/or if (.+?) (?:turns supportive|weakens)\.?$/i)?.[1]?.trim() ??
-              rawInv.match(/or decisive shift in (.+?)\.?$/i)?.[1]?.trim() ??
-              null;
-            const matchedByLabel = extractedDriver
-              ? drivers.find((d) => d.label.toLowerCase() === extractedDriver.toLowerCase())
-              : undefined;
-            const primaryDriver =
-              matchedByLabel ??
-              (!extractedDriver
-                ? (alignedDir ? drivers.find((d) => d.direction === alignedDir) : undefined) ?? drivers[0] ?? null
-                : null);
-            const driverLabel = primaryDriver
-              ? localizeLongTermDriverLabel(primaryDriver.feature, primaryDriver.label, readyLocale)
-              : extractedDriver
-                ? localizeLongTermDriverLabel(null, extractedDriver, readyLocale)
+          {(activeForecast.invalidation_spec || activeForecast.invalidation_trigger) && (() => {
+            const spec = activeForecast.invalidation_spec ?? null;
+            const invBear = spec
+              ? spec.mode === 'bear_invalidation'
+              : (isBearish || (activeForecast.stance === 'NEUTRAL' && valRaw === 'OVERVALUED'));
+            const invBull = spec
+              ? spec.mode === 'bull_invalidation'
+              : (isBullish || (activeForecast.stance === 'NEUTRAL' && valRaw === 'UNDERVALUED'));
+            let driverLabel: string;
+            let q25Text: string;
+            let q75Text: string;
+            let q25RetText: string;
+            let q75RetText: string;
+            if (spec) {
+              driverLabel = spec.driver_label
+                ? localizeLongTermDriverLabel(spec.driver_feature ?? null, spec.driver_label, readyLocale)
                 : t('lt.invMacroFallback');
-            const q25Text = formatPrice(activeForecast.price_q25);
-            const q75Text = formatPrice(activeForecast.price_q75);
-            const q25RetText = formatSignedDecimalReturn(activeForecast.return_q25, 1);
-            const q75RetText = formatSignedDecimalReturn(activeForecast.return_q75, 1);
+              q25Text = formatPrice(invBull ? (spec.trigger_price ?? activeForecast.price_q25) : (spec.price_low ?? activeForecast.price_q25));
+              q75Text = formatPrice(invBear ? (spec.trigger_price ?? activeForecast.price_q75) : (spec.price_high ?? activeForecast.price_q75));
+              q25RetText = formatSignedDecimalReturn(invBull ? (spec.trigger_return ?? activeForecast.return_q25) : (spec.return_low ?? activeForecast.return_q25), 1);
+              q75RetText = formatSignedDecimalReturn(invBear ? (spec.trigger_return ?? activeForecast.return_q75) : (spec.return_high ?? activeForecast.return_q75), 1);
+            } else {
+              const alignedDir = invBear ? 'BEARISH' : invBull ? 'BULLISH' : null;
+              const drivers = activeForecast.key_drivers ?? [];
+              const rawInv = (activeForecast.invalidation_trigger ?? '').trim();
+              const extractedDriver =
+                rawInv.match(/or if (.+?) (?:turns supportive|weakens)\.?$/i)?.[1]?.trim() ??
+                rawInv.match(/or decisive shift in (.+?)\.?$/i)?.[1]?.trim() ??
+                null;
+              const matchedByLabel = extractedDriver
+                ? drivers.find((d) => d.label.toLowerCase() === extractedDriver.toLowerCase())
+                : undefined;
+              const primaryDriver =
+                matchedByLabel ??
+                (!extractedDriver
+                  ? (alignedDir ? drivers.find((d) => d.direction === alignedDir) : undefined) ?? drivers[0] ?? null
+                  : null);
+              driverLabel = primaryDriver
+                ? localizeLongTermDriverLabel(primaryDriver.feature, primaryDriver.label, readyLocale)
+                : extractedDriver
+                  ? localizeLongTermDriverLabel(null, extractedDriver, readyLocale)
+                  : t('lt.invMacroFallback');
+              q25Text = formatPrice(activeForecast.price_q25);
+              q75Text = formatPrice(activeForecast.price_q75);
+              q25RetText = formatSignedDecimalReturn(activeForecast.return_q25, 1);
+              q75RetText = formatSignedDecimalReturn(activeForecast.return_q75, 1);
+            }
             const isTr = readyLocale === 'tr';
             return (
               <div
@@ -958,7 +992,10 @@ export function LongTermOutlookPanel({
               {finite(activeValidation.magnitude_ratio) && (
                 <span>{t('lt.valMagRatio')} <strong>{fmt.num(activeValidation.magnitude_ratio, 2)}</strong></span>
               )}
-              <span>Sharpe <strong>{fmt.num(activeValidation.sharpe_ratio, 2)}</strong></span>
+              <span>
+                {finite(activeValidation.multi_offset_net_sharpe_4bp) ? t('lt.netSharpe4bp') : 'Sharpe'}{' '}
+                <strong>{fmt.num(activeValidation.multi_offset_net_sharpe_4bp ?? activeValidation.sharpe_ratio, 2)}</strong>
+              </span>
               {finite(activeValidation.sized_sharpe_ratio) && (
                 <span>{t('lt.valSizedSharpe')} <strong>{fmt.num(activeValidation.sized_sharpe_ratio, 2)}</strong></span>
               )}
@@ -977,24 +1014,52 @@ export function LongTermOutlookPanel({
             </div>
           )}
 
-          {(data.data_window || data.as_of_date) && (
+          {(data.data_window || data.as_of_date) && (() => {
+            const dw = data.data_window;
+            const missingFeeds: string[] = [];
+            if (dw) {
+              if (Array.isArray(dw.missing_macro_series) && dw.missing_macro_series.length > 0) {
+                missingFeeds.push(...dw.missing_macro_series);
+              }
+              if (dw.physical_data_enabled === false && dw.fred_series_loaded != null) {
+                missingFeeds.push('LME');
+              }
+              if (dw.cot_positioning_enabled === false && dw.fred_series_loaded != null) {
+                missingFeeds.push('COT');
+              }
+            }
+            const fredLabel = dw
+              ? (dw.fred_series_loaded != null && dw.fred_series_expected != null
+                ? ` · FRED ${fmt.int(dw.fred_series_loaded)}/${fmt.int(dw.fred_series_expected)}`
+                : (dw.fred_macro_enabled ? ' · FRED' : ''))
+              : '';
+            return (
             <div className="cm-macro-provenance cm-tabular">
               <span>
-                {data.data_window
+                {dw
                   ? `${t('lt.dataWindow', {
-                    start: data.data_window.start_date ?? '—',
-                    end: data.data_window.end_date ?? '—',
-                    bars: fmt.int(data.data_window.weekly_bars),
-                    years: fmt.num(data.data_window.years_covered, 1),
-                  })}${data.data_window.fred_macro_enabled ? ' · FRED' : ''}${data.data_window.physical_data_enabled ? ' · LME' : ''}${data.data_window.cot_positioning_enabled ? ' · COT' : ''}`
+                    start: dw.start_date ?? '—',
+                    end: dw.end_date ?? '—',
+                    bars: fmt.int(dw.weekly_bars),
+                    years: fmt.num(dw.years_covered, 1),
+                  })}${fredLabel}${dw.oecd_cli_enabled ? ' · OECD' : ''}${dw.physical_data_enabled ? ' · LME' : ''}${dw.cot_positioning_enabled ? ' · COT' : ''}`
                   : t('lt.weeklyCommittee')}
+                {missingFeeds.length > 0 && (
+                  <>
+                    {' · '}
+                    <span className="cm-tone-copper" data-testid="lt-feed-health-warning">
+                      {t('lt.feedDegraded', { feeds: missingFeeds.join(', ') })}
+                    </span>
+                  </>
+                )}
               </span>
               <span className="cm-font-mono">
                 {data.model_version ?? 'lt_committee_v5'}
                 {data.as_of_date ? ` · ${t('lt.asOf', { date: data.as_of_date })}` : ''}
               </span>
             </div>
-          )}
+            );
+          })()}
         </div>
       </details>
     </div>

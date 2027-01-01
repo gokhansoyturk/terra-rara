@@ -646,14 +646,14 @@ const EnsembleRegimeStrip = memo(function EnsembleRegimeStrip({
           <span className="cm-xai-context-item__label">{t('focus.pillarTension')}</span>
           <div className="cm-xai-context-pills">
             {zDir !== null && (
-              <span className={clsx('cm-xai-dir-pill', dirMeta(zDir, 0.05).tone)}>
-                <span aria-hidden="true">{dirMeta(zDir, 0.05).glyph}</span>
+              <span className={clsx('cm-xai-dir-pill', dirMeta(zDir, 0.25).tone)}>
+                <span aria-hidden="true">{dirMeta(zDir, 0.25).glyph}</span>
                 <span>{t('focus.pillarFin')}</span>
               </span>
             )}
             {zPhys !== null && (
-              <span className={clsx('cm-xai-dir-pill', dirMeta(zPhys, 0.05).tone)}>
-                <span aria-hidden="true">{dirMeta(zPhys, 0.05).glyph}</span>
+              <span className={clsx('cm-xai-dir-pill', dirMeta(zPhys, 0.25).tone)}>
+                <span aria-hidden="true">{dirMeta(zPhys, 0.25).glyph}</span>
                 <span>{t('focus.pillarPhys')}</span>
               </span>
             )}

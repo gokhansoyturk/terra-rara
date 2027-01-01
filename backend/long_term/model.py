@@ -27,7 +27,7 @@ import logging
 import math
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING, Any, Mapping, Optional
+from typing import TYPE_CHECKING, Any, Literal, Mapping, Optional
 
 import numpy as np
 import pandas as pd
@@ -41,12 +41,15 @@ from long_term.features import FEATURE_CATALOG, compute_macro_scorecard
 from long_term.schemas import (
     DisplayModeType,
     InstitutionalRatingType,
+    InvalidationModeType,
     LongTermDataWindow,
     LongTermDriverItem,
     LongTermEnsembleComponents,
     LongTermHorizonForecast,
+    LongTermInvalidationSpec,
     LongTermMacroScorecard,
     LongTermOutlookResponse,
+    LongTermTakeawayItem,
     LongTermValidationSummary,
     StanceType,
     ValuationRegimeType,
@@ -2265,6 +2268,103 @@ def resolve_horizon_presentation(
     return display_mode, valuation_regime
 
 
+def compute_balance_band(
+    spot_price: float,
+    price_q25: float,
+    target_price_q50: float,
+    price_q75: float,
+    regime_k: float,
+    sigma_h: float,
+    stance: StanceType,
+) -> tuple[float, float]:
+    """Compute canonical equilibrium balance band from regime threshold k * sigma_h."""
+    half_log = max(0.01, min(float(regime_k) * max(float(sigma_h), 1e-4), 0.12))
+    raw_lo = float(spot_price) * math.exp(-half_log)
+    raw_hi = float(spot_price) * math.exp(half_log)
+    bal_lo = max(float(price_q25), min(raw_lo, float(spot_price)))
+    bal_hi = min(float(price_q75), max(raw_hi, float(spot_price)))
+
+    if stance == "BULLISH" and target_price_q50 > spot_price:
+        bal_hi = min(bal_hi, max(float(spot_price), 0.5 * (float(spot_price) + float(target_price_q50))))
+    elif stance == "BEARISH" and target_price_q50 < spot_price:
+        bal_lo = max(bal_lo, min(float(spot_price), 0.5 * (float(spot_price) + float(target_price_q50))))
+    elif stance == "NEUTRAL":
+        bal_lo = max(float(price_q25), min(bal_lo, float(spot_price), float(target_price_q50)))
+        bal_hi = min(float(price_q75), max(bal_hi, float(spot_price), float(target_price_q50)))
+
+    if bal_lo > bal_hi:
+        clamped_spot = min(max(float(spot_price), float(price_q25)), float(price_q75))
+        bal_lo = bal_hi = clamped_spot
+    return _round(bal_lo, 4), _round(bal_hi, 4)
+
+
+def build_invalidation_spec(
+    stance: StanceType,
+    price_q25: float,
+    price_q75: float,
+    ret_q25: float,
+    ret_q75: float,
+    key_drivers: list[LongTermDriverItem],
+    macro_scorecard: Optional[LongTermMacroScorecard] = None,
+) -> LongTermInvalidationSpec:
+    """Build structured invalidation / breakout-watch contract aligned strictly to canonical stance."""
+    is_bearish = stance == "BEARISH"
+    is_bullish = stance == "BULLISH"
+    aligned_dir: Optional[StanceType] = "BEARISH" if is_bearish else ("BULLISH" if is_bullish else None)
+
+    chosen_driver: Optional[LongTermDriverItem] = None
+    driver_label = ""
+    driver_feature: Optional[str] = None
+    driver_direction: Optional[StanceType] = None
+    if key_drivers:
+        if aligned_dir is not None:
+            aligned = next((d for d in key_drivers if d.direction == aligned_dir), None)
+            chosen_driver = aligned if aligned is not None else key_drivers[0]
+        else:
+            chosen_driver = key_drivers[0]
+        driver_feature = chosen_driver.feature
+        driver_label = chosen_driver.label
+        driver_direction = chosen_driver.direction
+    if not driver_label and macro_scorecard and macro_scorecard.pillars:
+        strongest = max(macro_scorecard.pillars.values(), key=lambda p: abs(float(p.score)))
+        driver_label = strongest.label
+    if not driver_label:
+        driver_label = "macro/physical balance"
+
+    mode: InvalidationModeType
+    if is_bearish:
+        mode = "bear_invalidation"
+        return LongTermInvalidationSpec(
+            mode=mode,
+            trigger_price=_round(price_q75, 4),
+            trigger_return=_round(ret_q75, 6),
+            driver_feature=driver_feature,
+            driver_label=driver_label,
+            driver_direction=driver_direction,
+        )
+    if is_bullish:
+        mode = "bull_invalidation"
+        return LongTermInvalidationSpec(
+            mode=mode,
+            trigger_price=_round(price_q25, 4),
+            trigger_return=_round(ret_q25, 6),
+            driver_feature=driver_feature,
+            driver_label=driver_label,
+            driver_direction=driver_direction,
+        )
+    mode = "breakout_watch"
+    return LongTermInvalidationSpec(
+        mode=mode,
+        price_low=_round(price_q25, 4),
+        price_high=_round(price_q75, 4),
+        return_low=_round(ret_q25, 6),
+        return_high=_round(ret_q75, 6),
+        driver_feature=driver_feature,
+        driver_label=driver_label,
+        driver_direction=driver_direction,
+    )
+
+
 def build_invalidation_trigger(
     stance: StanceType,
     valuation_regime: ValuationRegimeType,
@@ -2275,28 +2375,199 @@ def build_invalidation_trigger(
     key_drivers: list[LongTermDriverItem],
     macro_scorecard: Optional[LongTermMacroScorecard] = None,
 ) -> str:
-    is_bearish = stance == "BEARISH" or (stance == "NEUTRAL" and valuation_regime == "OVERVALUED")
-    is_bullish = stance == "BULLISH" or (stance == "NEUTRAL" and valuation_regime == "UNDERVALUED")
-    aligned_dir = "BEARISH" if is_bearish else ("BULLISH" if is_bullish else None)
+    # Keep human-readable string strictly derived from build_invalidation_spec (stance SSOT).
+    _ = valuation_regime
+    spec = build_invalidation_spec(
+        stance,
+        price_q25,
+        price_q75,
+        ret_q25,
+        ret_q75,
+        key_drivers,
+        macro_scorecard=macro_scorecard,
+    )
+    if spec.mode == "bear_invalidation":
+        return (
+            f"Reverses above ${spec.trigger_price:.2f} ({(spec.trigger_return or 0.0) * 100.0:+.1f}%) "
+            f"or if {spec.driver_label} turns supportive."
+        )
+    if spec.mode == "bull_invalidation":
+        return (
+            f"Invalidated below ${spec.trigger_price:.2f} ({(spec.trigger_return or 0.0) * 100.0:+.1f}%) "
+            f"or if {spec.driver_label} weakens."
+        )
+    return (
+        f"Wait for breakout outside ${spec.price_low:.2f}–${spec.price_high:.2f} "
+        f"or decisive shift in {spec.driver_label}."
+    )
 
-    driver = ""
-    if key_drivers:
-        if aligned_dir is not None:
-            aligned = next((d for d in key_drivers if d.direction == aligned_dir), None)
-            driver = aligned.label if aligned is not None else key_drivers[0].label
+
+def build_structural_takeaways(
+    key_drivers: list[LongTermDriverItem],
+    macro_scorecard: Optional[LongTermMacroScorecard],
+    *,
+    stance: StanceType,
+    signal_active: bool,
+    conviction_label: Literal["HIGH", "MEDIUM", "LOW"],
+    sigma_h: float,
+    active_leg_returns: list[float],
+) -> tuple[list[LongTermTakeawayItem], list[LongTermTakeawayItem]]:
+    """Build backend-SSOT structural tailwinds & headwinds with vol-scaled consensus threshold."""
+    tailwinds: list[LongTermTakeawayItem] = []
+    headwinds: list[LongTermTakeawayItem] = []
+
+    sorted_drivers = sorted(key_drivers, key=lambda d: abs(float(d.contribution_return)), reverse=True)
+    bull_drivers = [d for d in sorted_drivers if d.direction == "BULLISH"]
+    bear_drivers = [d for d in sorted_drivers if d.direction == "BEARISH"]
+
+    if bull_drivers:
+        top_bull = bull_drivers[:2]
+        tailwinds.append(
+            LongTermTakeawayItem(
+                id="drivers-bull",
+                kind="drivers",
+                direction="TAILWIND",
+                feature_keys=[d.feature for d in top_bull],
+                labels=[d.label for d in top_bull],
+                lean="BULLISH",
+            )
+        )
+        top_pillars = {d.pillar for d in top_bull}
+        extra_bull = next((d for d in bull_drivers[2:] if d.pillar and d.pillar not in top_pillars), None)
+        if extra_bull is not None:
+            tailwinds.append(
+                LongTermTakeawayItem(
+                    id="drivers-bull-extra",
+                    kind="drivers_extra",
+                    direction="TAILWIND",
+                    feature_keys=[extra_bull.feature],
+                    labels=[extra_bull.label],
+                    lean="BULLISH",
+                )
+            )
+
+    if bear_drivers:
+        top_bear = bear_drivers[:2]
+        headwinds.append(
+            LongTermTakeawayItem(
+                id="drivers-bear",
+                kind="drivers",
+                direction="HEADWIND",
+                feature_keys=[d.feature for d in top_bear],
+                labels=[d.label for d in top_bear],
+                lean="BEARISH",
+            )
+        )
+        top_pillars = {d.pillar for d in top_bear}
+        extra_bear = next((d for d in bear_drivers[2:] if d.pillar and d.pillar not in top_pillars), None)
+        if extra_bear is not None:
+            headwinds.append(
+                LongTermTakeawayItem(
+                    id="drivers-bear-extra",
+                    kind="drivers_extra",
+                    direction="HEADWIND",
+                    feature_keys=[extra_bear.feature],
+                    labels=[extra_bear.label],
+                    lean="BEARISH",
+                )
+            )
+
+    # Vol-scaled directional significance threshold (avoids scale-blind static 0.2%).
+    sig_thr = max(0.002, 0.05 * max(float(sigma_h), 1e-4))
+    finite_legs = [float(r) for r in active_leg_returns if math.isfinite(float(r))]
+    if len(finite_legs) >= 2:
+        all_bull = all(r > sig_thr for r in finite_legs)
+        all_bear = all(r < -sig_thr for r in finite_legs)
+        if all_bull or all_bear:
+            n_legs = len(finite_legs)
+            item = LongTermTakeawayItem(
+                id="committee-consensus",
+                kind="committee_consensus",
+                direction="TAILWIND" if all_bull else "HEADWIND",
+                ratio_num=n_legs,
+                ratio_den=n_legs,
+                lean="BULLISH" if all_bull else "BEARISH",
+                conviction_label=conviction_label,
+            )
+            if all_bull:
+                tailwinds.append(item)
+            else:
+                headwinds.append(item)
         else:
-            driver = key_drivers[0].label
-    if not driver and macro_scorecard and macro_scorecard.pillars:
-        strongest = max(macro_scorecard.pillars.values(), key=lambda p: abs(float(p.score)))
-        driver = strongest.label
-    if not driver:
-        driver = "macro/physical balance"
+            headwinds.append(
+                LongTermTakeawayItem(
+                    id="committee-split",
+                    kind="committee_split",
+                    direction="HEADWIND",
+                    lean="NEUTRAL",
+                )
+            )
 
-    if is_bearish:
-        return f"Reverses above ${price_q75:.2f} ({ret_q75 * 100.0:+.1f}%) or if {driver} turns supportive."
-    if is_bullish:
-        return f"Invalidated below ${price_q25:.2f} ({ret_q25 * 100.0:+.1f}%) or if {driver} weakens."
-    return f"Wait for breakout outside ${price_q25:.2f}–${price_q75:.2f} or decisive shift in {driver}."
+    pillars = list(macro_scorecard.pillars.values()) if (macro_scorecard and macro_scorecard.pillars) else []
+    if len(pillars) >= 3:
+        bear_pillars = [p for p in pillars if p.stance == "BEARISH"]
+        bull_pillars = [p for p in pillars if p.stance == "BULLISH"]
+        if len(bear_pillars) >= 3:
+            weakest = sorted(bear_pillars, key=lambda p: p.score_pct)[:2]
+            headwinds.append(
+                LongTermTakeawayItem(
+                    id="pillars-bear",
+                    kind="pillars_balance",
+                    direction="HEADWIND",
+                    feature_keys=[p.key for p in weakest],
+                    labels=[p.label for p in weakest],
+                    ratio_num=len(bear_pillars),
+                    ratio_den=len(pillars),
+                    lean="BEARISH",
+                )
+            )
+        elif len(bull_pillars) >= 3:
+            strongest = sorted(bull_pillars, key=lambda p: -p.score_pct)[:2]
+            tailwinds.append(
+                LongTermTakeawayItem(
+                    id="pillars-bull",
+                    kind="pillars_balance",
+                    direction="TAILWIND",
+                    feature_keys=[p.key for p in strongest],
+                    labels=[p.label for p in strongest],
+                    ratio_num=len(bull_pillars),
+                    ratio_den=len(pillars),
+                    lean="BULLISH",
+                )
+            )
+
+    if not tailwinds and pillars:
+        supportive_names: list[str] = []
+        for p in pillars:
+            for m in p.metrics or []:
+                if m.signal == "BULLISH":
+                    supportive_names.append(m.name)
+                if len(supportive_names) >= 2:
+                    break
+            if len(supportive_names) >= 2:
+                break
+        if supportive_names:
+            tailwinds.append(
+                LongTermTakeawayItem(
+                    id="selective-metric-support",
+                    kind="selective_metric",
+                    direction="TAILWIND",
+                    labels=supportive_names,
+                    lean="BULLISH",
+                )
+            )
+
+    if stance == "NEUTRAL" and not signal_active and len(headwinds) < 3:
+        headwinds.append(
+            LongTermTakeawayItem(
+                id="hold-zone-wait",
+                kind="hold_zone",
+                direction="HEADWIND",
+                lean="NEUTRAL",
+            )
+        )
+
+    return tailwinds[:3], headwinds[:3]
 
 
 def forecast_horizon(
@@ -2446,6 +2717,15 @@ def forecast_horizon(
         tabm_weight=w_tabm,
         catboost_weight=w_cb,
     )
+    invalidation_spec = build_invalidation_spec(
+        stance,
+        prices[1],
+        prices[3],
+        simple[1],
+        simple[3],
+        key_drivers,
+        macro_scorecard=macro_scorecard,
+    )
     invalidation_trigger = build_invalidation_trigger(
         stance,
         valuation_regime,
@@ -2455,6 +2735,37 @@ def forecast_horizon(
         simple[3],
         key_drivers,
         macro_scorecard=macro_scorecard,
+    )
+    bal_lo, bal_hi = compute_balance_band(
+        ref_price,
+        prices[1],
+        prices[2],
+        prices[3],
+        params.regime_k,
+        sigma_h,
+        stance,
+    )
+    active_leg_returns: list[float] = []
+    if w_r > 0.01:
+        active_leg_returns.append(math.exp(float(pred.ridge[0])) - 1.0)
+    if w_th > 0.01:
+        active_leg_returns.append(math.exp(float(pred.theta[0])) - 1.0)
+    if w_tabm > 0.01 and pred.tabm_quantile is not None:
+        active_leg_returns.append(math.exp(float(pred.tabm_quantile[0])) - 1.0)
+    if w_cb > 0.01 and pred.catboost is not None:
+        active_leg_returns.append(math.exp(float(pred.catboost[0])) - 1.0)
+    if w_lgbm > 0.01 and pred.lgbm_quantile is not None:
+        active_leg_returns.append(math.exp(float(pred.lgbm_quantile[0])) - 1.0)
+    if w_sm > 0.01 and pred.sign_magnitude is not None:
+        active_leg_returns.append(math.exp(float(pred.sign_magnitude[0])) - 1.0)
+    structural_tailwinds, structural_headwinds = build_structural_takeaways(
+        key_drivers,
+        macro_scorecard,
+        stance=stance,
+        signal_active=signal_active,
+        conviction_label=conviction_label,  # type: ignore[arg-type]
+        sigma_h=sigma_h,
+        active_leg_returns=active_leg_returns,
     )
 
     return LongTermHorizonForecast(
@@ -2483,6 +2794,11 @@ def forecast_horizon(
         asymmetry_ratio=asymmetry_ratio,
         core_asymmetry_ratio=core_asymmetry_ratio,
         invalidation_trigger=invalidation_trigger,
+        invalidation_spec=invalidation_spec,
+        balance_band_low=bal_lo,
+        balance_band_high=bal_hi,
+        structural_tailwinds=structural_tailwinds,
+        structural_headwinds=structural_headwinds,
         prob_bullish=prob_bull,
         prob_neutral=prob_neut,
         prob_bearish=prob_bear,

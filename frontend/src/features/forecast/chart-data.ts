@@ -47,8 +47,14 @@ export function formatAxisPrice(value: unknown, decimals = 2, locale: Locale = '
 }
 
 /**
+ * Student-t(df=5.5) quartile-to-Q90 ratio (`t.ppf(0.75, 5.5) / t.ppf(0.90, 5.5)`)
+ * matching backend `_compute_directional_corridor` fallback parity.
+ */
+const STUDENT_T_55_QUARTILE_RATIO = 0.4962;
+
+/**
  * Single source of truth for the 5D directional corridor / Hold Zone across Ticket and Chart.
- * Falls back cleanly to Gaussian Q25/Q75 derivation when older snapshots omit `directional_corridor`.
+ * Falls back cleanly to Student-t(5.5) Q25/Q75 derivation when older snapshots omit `directional_corridor`.
  */
 export function resolveEffective5DCorridor(
   forecast: TFTAnalysisResponse | null,
@@ -60,6 +66,7 @@ export function resolveEffective5DCorridor(
 
   const effectiveTactical = tactical5d ?? forecast.tactical_5d ?? forecast.weekly_forecast?.tactical_5d ?? null;
   const backendCorridor = forecast.weekly_forecast?.directional_corridor ?? null;
+  const prediction = forecast.prediction;
   const tacStance = effectiveTactical?.stance?.toUpperCase() ?? '';
 
   let mode: 'bull_target' | 'bear_target' | 'hold_zone';
@@ -73,11 +80,39 @@ export function resolveEffective5DCorridor(
     mode = 'hold_zone';
   }
 
+  const refPrice = prediction?.reference_price;
+  const toPrice = (r: number | null) => (r !== null && finite(refPrice) && refPrice > 0 ? refPrice * (1 + r) : null);
+  const rawTacInvRet = finite(effectiveTactical?.invalidation_return)
+    ? effectiveTactical.invalidation_return
+    : null;
+  const tacInvPx = finite(effectiveTactical?.invalidation_price) && effectiveTactical.invalidation_price > 0
+    ? effectiveTactical.invalidation_price
+    : null;
+  const tacInvRet =
+    rawTacInvRet !== null
+      ? rawTacInvRet
+      : tacInvPx !== null && finite(refPrice) && refPrice > 0
+        ? tacInvPx / refPrice - 1
+        : null;
+  const validTacStop =
+    (mode === 'bull_target' || mode === 'bear_target') &&
+    effectiveTactical?.enabled &&
+    effectiveTactical.signal_active &&
+    tacInvRet !== null &&
+    ((mode === 'bull_target' && tacInvRet < 0) || (mode === 'bear_target' && tacInvRet > 0));
+
   if (backendCorridor && backendCorridor.mode === mode) {
+    if (validTacStop) {
+      return {
+        ...backendCorridor,
+        invalidation_return: tacInvRet,
+        invalidation_price: tacInvPx ?? toPrice(tacInvRet) ?? backendCorridor.invalidation_price,
+        invalidation_source: 'tactical_5d',
+      };
+    }
     return backendCorridor;
   }
 
-  const prediction = forecast.prediction;
   const med = forecast.primary_forecast_return ?? forecast.weekly_forecast?.expected_return ?? prediction?.weekly_return;
   if (!finite(med)) return null;
 
@@ -90,33 +125,45 @@ export function resolveEffective5DCorridor(
   let q75: number | null = finite(rawQ75) ? rawQ75 : null;
   if (q25 === null || q75 === null || !(q25 <= med && med <= q75)) {
     if (finite(q10) && finite(q90) && q10 <= med && med <= q90) {
-      q25 = med - 0.526 * (med - q10);
-      q75 = med + 0.526 * (q90 - med);
+      q25 = med - STUDENT_T_55_QUARTILE_RATIO * (med - q10);
+      q75 = med + STUDENT_T_55_QUARTILE_RATIO * (q90 - med);
     } else {
       return null;
     }
   }
 
-  const refPrice = prediction?.reference_price;
-  const toPrice = (r: number | null) => (r !== null && finite(refPrice) && refPrice > 0 ? refPrice * (1 + r) : null);
-
   let zLo: number;
   let zHi: number;
   let invRet: number | null = null;
   let invPrice: number | null = null;
+  let invSource: 'tactical_5d' | 'quantile_corridor' | null = null;
 
   if (mode === 'bull_target') {
     const midUpper = 0.5 * (med + q75);
     zLo = Math.min(midUpper, q75);
     zHi = Math.max(midUpper, q75);
-    invRet = finite(effectiveTactical?.invalidation_return) ? effectiveTactical.invalidation_return : q25;
-    invPrice = finite(effectiveTactical?.invalidation_price) ? effectiveTactical.invalidation_price : toPrice(q25);
+    if (validTacStop && tacInvRet !== null) {
+      invRet = tacInvRet;
+      invPrice = tacInvPx ?? toPrice(tacInvRet);
+      invSource = 'tactical_5d';
+    } else {
+      invRet = q25;
+      invPrice = toPrice(q25);
+      invSource = 'quantile_corridor';
+    }
   } else if (mode === 'bear_target') {
     const midLower = 0.5 * (med + q25);
     zLo = Math.min(q25, midLower);
     zHi = Math.max(q25, midLower);
-    invRet = finite(effectiveTactical?.invalidation_return) ? effectiveTactical.invalidation_return : q75;
-    invPrice = finite(effectiveTactical?.invalidation_price) ? effectiveTactical.invalidation_price : toPrice(q75);
+    if (validTacStop && tacInvRet !== null) {
+      invRet = tacInvRet;
+      invPrice = tacInvPx ?? toPrice(tacInvRet);
+      invSource = 'tactical_5d';
+    } else {
+      invRet = q75;
+      invPrice = toPrice(q75);
+      invSource = 'quantile_corridor';
+    }
   } else {
     zLo = Math.min(q25, q75);
     zHi = Math.max(q25, q75);
@@ -130,6 +177,7 @@ export function resolveEffective5DCorridor(
     zone_high_price: toPrice(zHi),
     invalidation_return: invRet,
     invalidation_price: invPrice,
+    invalidation_source: invSource,
     hold_low_return: Math.min(q25, q75),
     hold_high_return: Math.max(q25, q75),
     hold_low_price: toPrice(Math.min(q25, q75)),
@@ -211,8 +259,8 @@ export function preparePriceChart(
         && row.priceMedian <= row.priceQ90
       ) {
         // 50% IQR conviction core derived symmetrically inside valid non-crossed Q10–Q50–Q90 bounds.
-        priceQ25 = row.priceMedian - 0.526 * (row.priceMedian - row.priceQ10);
-        priceQ75 = row.priceMedian + 0.526 * (row.priceQ90 - row.priceMedian);
+        priceQ25 = row.priceMedian - STUDENT_T_55_QUARTILE_RATIO * (row.priceMedian - row.priceQ10);
+        priceQ75 = row.priceMedian + STUDENT_T_55_QUARTILE_RATIO * (row.priceQ90 - row.priceMedian);
         priceConvictionRange = [priceQ25, priceQ75];
       }
 
@@ -281,10 +329,7 @@ export function preparePriceChart(
   const rawWeeklyQ10 = !degraded ? (forecast?.primary_forecast_q10 ?? forecast?.weekly_forecast?.q10_return ?? prediction?.weekly_return_q10_calibrated) : null;
   const rawWeeklyQ90 = !degraded ? (forecast?.primary_forecast_q90 ?? forecast?.weekly_forecast?.q90_return ?? prediction?.weekly_return_q90_calibrated) : null;
 
-  let corridorSummary: DirectionalCorridorBlock | null =
-    backendCorridor && backendCorridor.mode === corridorMode
-      ? backendCorridor
-      : resolveEffective5DCorridor(forecast, tactical5d);
+  let corridorSummary: DirectionalCorridorBlock | null = resolveEffective5DCorridor(forecast, tactical5d);
   if (corridorSummary && corridorSummary.mode !== corridorMode) {
     corridorSummary = null;
   }

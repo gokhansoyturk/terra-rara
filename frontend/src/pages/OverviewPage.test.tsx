@@ -1041,7 +1041,7 @@ describe('OverviewPage 4-tab cockpit, horizon separation, Radar & Ask Cuprum int
     expect(headline).not.toHaveTextContent('BULLISH BIAS');
     expect(screen.getByTestId('tft-5d-median-drift')).toHaveTextContent('Median +0.48%');
     expect(screen.getByTestId('tft-5d-corridor')).toHaveTextContent(/Hold Zone \(Q25–Q75\)/i);
-    expect(screen.getByTestId('tft-5d-corridor')).toHaveTextContent(/\$5\.29–\$5\.54/i);
+    expect(screen.getByTestId('tft-5d-corridor')).toHaveTextContent(/\$5\.29–\$5\.53/i);
     const readout = container.querySelector('.cm-chart-readout');
     expect(readout).toHaveTextContent(/Hold Zone \(Q25–Q75\)/i);
   }, 15_000);

@@ -13,7 +13,7 @@ import { AlertTriangle } from 'lucide-react';
 import { PriceForecastChart } from '../features/forecast/PriceForecastChart';
 import { MapSkeleton, OverviewSkeleton } from '../components/skeletons/OverviewSkeleton';
 import { DeskCommandBar } from '../features/dashboard/DeskCommandBar';
-import { Tactical5DTicket } from '../features/dashboard/Tactical5DTicket';
+import { resolveCatalystEventRiskLevel, Tactical5DTicket } from '../features/dashboard/Tactical5DTicket';
 import { ResearchBriefPanel } from '../features/dashboard/ResearchBriefPanel';
 import { quoteComparison } from '../utils/quote';
 import { usePreferences } from '../contexts/PreferencesContext';
@@ -255,17 +255,22 @@ export const OverviewPage = () => {
   const tftSignalState: 'NO_EDGE' | 'SLIGHT_BULLISH' | 'STRONG_BULLISH' | 'SLIGHT_BEARISH' | 'STRONG_BEARISH' | null = (() => {
     if (tftReturn === null) return null;
     if (tftSignalDir === 'NEUTRAL') return 'NO_EDGE';
+    const signAligned =
+      (tftSignalDir === 'BULLISH' && rawSignalState?.endsWith('_BULLISH')) ||
+      (tftSignalDir === 'BEARISH' && rawSignalState?.endsWith('_BEARISH'));
     if (
-      rawSignalState === 'STRONG_BULLISH' ||
-      rawSignalState === 'SLIGHT_BULLISH' ||
-      rawSignalState === 'STRONG_BEARISH' ||
-      rawSignalState === 'SLIGHT_BEARISH'
+      signAligned &&
+      (rawSignalState === 'STRONG_BULLISH' ||
+        rawSignalState === 'SLIGHT_BULLISH' ||
+        rawSignalState === 'STRONG_BEARISH' ||
+        rawSignalState === 'SLIGHT_BEARISH')
     ) {
       return rawSignalState;
     }
     const strongBand = 0.0085;
-    if (tftSignalDir === 'BULLISH') return Math.abs(tftReturn) >= strongBand ? 'STRONG_BULLISH' : 'SLIGHT_BULLISH';
-    if (tftSignalDir === 'BEARISH') return Math.abs(tftReturn) >= strongBand ? 'STRONG_BEARISH' : 'SLIGHT_BEARISH';
+    const isStrongSetup = tacticalActive && (tactical5d?.risk_reward_ratio ?? 0) >= 1.5;
+    if (tftSignalDir === 'BULLISH') return (Math.abs(tftReturn) >= strongBand || isStrongSetup) ? 'STRONG_BULLISH' : 'SLIGHT_BULLISH';
+    if (tftSignalDir === 'BEARISH') return (Math.abs(tftReturn) >= strongBand || isStrongSetup) ? 'STRONG_BEARISH' : 'SLIGHT_BEARISH';
     return 'NO_EDGE';
   })();
   const tftSignalLabel =
@@ -311,8 +316,9 @@ export const OverviewPage = () => {
       ? tftReferencePrice * (1 + tftWeeklyQ90)
       : (lastDailyForecast?.price_q90 ?? null);
   const tftAnomaly = tftAnalysis?.prediction?.anomaly_detected;
-  const tftStalenessDays = tftAnalysis?.prediction?.baseline_staleness_days ?? 0;
-  const tftBaselineIsStale = tftStalenessDays >= 3;
+  const tftStalenessDays = tftAnalysis?.baseline_staleness_days ?? tftAnalysis?.prediction?.baseline_staleness_days ?? 0;
+  const tftInvalidReasons = tftAnalysis?.snapshot_invalid_reasons ?? [];
+  const tftBaselineIsStale = Boolean(tftAnalysis?.is_stale) || tftInvalidReasons.length > 0 || tftStalenessDays >= 3;
   const tftWeeklyDa = tftMetrics?.weekly_directional_accuracy;
   const coneSkewRatio =
     tftAnalysis?.cone_skew_ratio ??
@@ -330,14 +336,23 @@ export const OverviewPage = () => {
       : null;
   const tftRiskLevel = tftAnalysis?.risk_level;
   const tftRiskPips = tftRiskLevel === 'HIGH' ? 3 : tftRiskLevel === 'MEDIUM' ? 2 : tftRiskLevel === 'LOW' ? 1 : 0;
+  const newsSentimentIndex = sentimentSummary.data?.index;
+  const catalystRadar = sentimentSummary.data?.catalyst_radar ?? null;
   const volStress = tftAnalysis?.volatility_stress ?? tftAnalysis?.weekly_forecast?.volatility_stress ?? tftAnalysis?.prediction?.volatility_stress ?? null;
   const volStressLabel = volStress?.regime === 'HIGH_STRESS'
     ? t('header.stressHigh')
     : volStress?.regime === 'ELEVATED'
       ? t('header.stressElevated')
       : t('header.stressCalm');
+  const eventRiskLevel = resolveCatalystEventRiskLevel(volStress, catalystRadar);
+  const eventRiskText =
+    eventRiskLevel === 'HIGH'
+      ? t('ticket.eventRiskHigh')
+      : eventRiskLevel === 'ELEVATED'
+        ? t('ticket.eventRiskElevated')
+        : null;
   const volStressTooltip = volStress?.enabled
-    ? `${volStressLabel}${volStress.risk_budget_mult != null ? ` · ${fmt.pct(volStress.risk_budget_mult, 0)} ${fmt.lower(t('ticket.riskBudget'))}` : ''}${volStress.har_vol5_pct != null ? ` · ±${fmt.pct(volStress.har_vol5_pct, 1, { isRatio: false })} ${t('ticket.swing5d')}` : ''}`
+    ? `${eventRiskText ? `${t('ticket.priceStress')}: ` : ''}${volStressLabel}${eventRiskText ? ` · ${eventRiskText}` : ''}${volStress.risk_budget_mult != null ? ` · ${fmt.pct(volStress.risk_budget_mult, 0)} ${fmt.lower(t('ticket.riskBudget'))}` : ''}${volStress.har_vol5_pct != null ? ` · ±${fmt.pct(volStress.har_vol5_pct, 1, { isRatio: false })} ${t('ticket.swing5d')}` : ''}`
     : undefined;
   const volStressRibbonTone: 'good' | 'bad' | 'copper' | 'neutral' =
     volStress?.regime === 'HIGH_STRESS'
@@ -347,9 +362,6 @@ export const OverviewPage = () => {
         : volStress?.enabled
           ? 'good'
           : 'neutral';
-
-  const newsSentimentIndex = sentimentSummary.data?.index;
-  const catalystRadar = sentimentSummary.data?.catalyst_radar ?? null;
 
   const qMedianMarkerPct =
     tftWeeklyQ10 != null && tftWeeklyQ90 != null && tftWeeklyQ90 > tftWeeklyQ10 && tftReturn != null
@@ -516,6 +528,7 @@ export const OverviewPage = () => {
               tftReferencePrice={tftReferencePrice}
               tftBaselineIsStale={tftBaselineIsStale}
               tftStalenessDays={tftStalenessDays}
+              tftInvalidReasons={tftInvalidReasons}
               tftAnomaly={tftAnomaly}
               coneSkewRatio={coneSkewRatio}
               coneSkewBadge={coneSkewBadge}

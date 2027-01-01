@@ -386,10 +386,8 @@ export const PriceForecastChart = memo(function PriceForecastChart({
   }, []);
 
   const isDirectionalActive = chart.hasForecast && (chart.corridorMode === 'bull_target' || chart.corridorMode === 'bear_target');
-  const invalidationStopPrice = isDirectionalActive
-    ? (tactical5d?.enabled && tactical5d.signal_active && finite(tactical5d.invalidation_price)
-      ? tactical5d.invalidation_price
-      : (finite(chart.corridorSummary?.invalidation_price) ? chart.corridorSummary.invalidation_price : null))
+  const invalidationStopPrice = isDirectionalActive && finite(chart.corridorSummary?.invalidation_price) && chart.corridorSummary.invalidation_price > 0
+    ? chart.corridorSummary.invalidation_price
     : null;
 
   const yDomain = useMemo<[number, number]>(() => {

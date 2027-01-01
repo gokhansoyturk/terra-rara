@@ -265,6 +265,7 @@ def test_ensure_lme_warehouse_schema_migrates_legacy_table():
 
 
 def test_lme_upsert_zero_write_idempotency_and_delta_spy(monkeypatch, tmp_path):
+    from datetime import datetime, timezone
     import requests
     from sqlalchemy import create_engine
     from sqlalchemy.orm import sessionmaker
@@ -273,13 +274,16 @@ def test_lme_upsert_zero_write_idempotency_and_delta_spy(monkeypatch, tmp_path):
     from app.models import LMEWarehouseData
     from deep_learning.data import physical_feeds as pf
 
+    yr = datetime.now(timezone.utc).year
+    bdays = pd.bdate_range(f"{yr}-05-01", periods=3)
+    d_strs = [d.strftime("%d.%m.%Y") for d in bdays]
     engine = create_engine(
         "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
     )
     LMEWarehouseData.__table__.create(bind=engine)
     Session = sessionmaker(bind=engine)
     try:
-        idx = pd.to_datetime(["2026-05-04", "2026-05-05"])
+        idx = pd.DatetimeIndex(bdays[:2])
         df = pd.DataFrame(
             {
                 "lme_cash_usd_t": [9500.0, 9550.0],
@@ -309,30 +313,30 @@ def test_lme_upsert_zero_write_idempotency_and_delta_spy(monkeypatch, tmp_path):
 
             html_same = (
                 "<table>"
-                "<tr><td>04.05.2026</td><td>9,500.00</td><td>9,450.00</td><td>120,000</td></tr>"
-                "<tr><td>05.05.2026</td><td>9,550.00</td><td>9,500.00</td><td>119,500</td></tr>"
+                f"<tr><td>{d_strs[0]}</td><td>9,500.00</td><td>9,450.00</td><td>120,000</td></tr>"
+                f"<tr><td>{d_strs[1]}</td><td>9,550.00</td><td>9,500.00</td><td>119,500</td></tr>"
                 "</table>"
             )
             monkeypatch.setattr(
                 requests, "get", lambda *_a, **_kw: SimpleNamespace(status_code=200, text=html_same)
             )
             pf.fetch_westmetall_lme_copper(
-                start_year=2026, end_year=2026, cache_dir=tmp_path, session=s, persist_to_db=True
+                start_year=yr, end_year=yr, cache_dir=tmp_path, session=s, persist_to_db=True
             )
             assert spy_rows == []
 
             html_plus_one = (
                 "<table>"
-                "<tr><td>04.05.2026</td><td>9,500.00</td><td>9,450.00</td><td>120,000</td></tr>"
-                "<tr><td>05.05.2026</td><td>9,550.00</td><td>9,500.00</td><td>119,500</td></tr>"
-                "<tr><td>06.05.2026</td><td>9,600.00</td><td>9,540.00</td><td>119,000</td></tr>"
+                f"<tr><td>{d_strs[0]}</td><td>9,500.00</td><td>9,450.00</td><td>120,000</td></tr>"
+                f"<tr><td>{d_strs[1]}</td><td>9,550.00</td><td>9,500.00</td><td>119,500</td></tr>"
+                f"<tr><td>{d_strs[2]}</td><td>9,600.00</td><td>9,540.00</td><td>119,000</td></tr>"
                 "</table>"
             )
             monkeypatch.setattr(
                 requests, "get", lambda *_a, **_kw: SimpleNamespace(status_code=200, text=html_plus_one)
             )
             out = pf.fetch_westmetall_lme_copper(
-                start_year=2026, end_year=2026, cache_dir=tmp_path, session=s, persist_to_db=True
+                start_year=yr, end_year=yr, cache_dir=tmp_path, session=s, persist_to_db=True
             )
             assert spy_rows == [1]
             assert len(out) == 3

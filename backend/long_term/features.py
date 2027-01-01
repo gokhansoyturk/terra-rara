@@ -1602,11 +1602,20 @@ def compute_macro_scorecard(panel: pd.DataFrame) -> LongTermMacroScorecard:
     dd52 = _val("hg_dd52")
     vol26 = _val("hg_vol26")
     # Moderate positive trend is bullish; extreme >20% stretch gets tempered for mean-reversion risk.
-    t_parts = [
-        _z_tanh("hg_sma40w_ratio", 1.0, 0.10),
-        _z_tanh("hg_sma10w_ratio", 1.0, 0.06),
-        _z_tanh("hg_dd52", 1.0, 0.10),
-    ]
+    p_sma40 = _z_tanh("hg_sma40w_ratio", 1.0, 0.10)
+    p_sma10 = _z_tanh("hg_sma10w_ratio", 1.0, 0.06)
+    p_dd52 = _z_tanh("hg_dd52", 1.0, 0.10)
+    p_vol26: Optional[float] = None
+    if vol26 is not None and "hg_vol26" in panel.columns:
+        vol_hist = pd.to_numeric(panel["hg_vol26"], errors="coerce").dropna().tail(156)
+        if len(vol_hist) >= 26:
+            vol_std = float(vol_hist.std())
+            p_vol26 = (
+                float(np.tanh(-((vol26 - float(vol_hist.mean())) / vol_std) / 1.5))
+                if vol_std > 1e-6
+                else 0.0
+            )
+    t_parts = [p_sma40, p_sma10, p_dd52]
     t_valid = [x for x in t_parts if x is not None]
     trend_score = float(np.clip(np.mean(t_valid) if t_valid else 0.0, -1.0, 1.0))
     trend_stance = _stance_from_score(trend_score)
@@ -1615,25 +1624,25 @@ def compute_macro_scorecard(panel: pd.DataFrame) -> LongTermMacroScorecard:
             name="Price vs 40W Trend",
             value=sma40,
             formatted_value=_fmt_pct(sma40),
-            signal=_stance_from_score((sma40 or 0.0) / 0.05) if sma40 is not None else "NEUTRAL",
+            signal=_stance_from_score(p_sma40) if p_sma40 is not None else "NEUTRAL",
         ),
         LongTermPillarMetric(
             name="Price vs 10W Trend",
             value=sma10,
             formatted_value=_fmt_pct(sma10),
-            signal=_stance_from_score((sma10 or 0.0) / 0.03) if sma10 is not None else "NEUTRAL",
+            signal=_stance_from_score(p_sma10) if p_sma10 is not None else "NEUTRAL",
         ),
         LongTermPillarMetric(
             name="52W Drawdown",
             value=dd52,
             formatted_value=_fmt_pct(dd52),
-            signal="BEARISH" if (dd52 is not None and dd52 < -0.12) else ("BULLISH" if (dd52 is not None and dd52 > -0.04) else "NEUTRAL"),
+            signal=_stance_from_score(p_dd52) if p_dd52 is not None else "NEUTRAL",
         ),
         LongTermPillarMetric(
             name="26W Annualized Vol",
             value=vol26,
             formatted_value=_fmt_pct(vol26, signed=False),
-            signal="BEARISH" if (vol26 is not None and vol26 > 0.30) else "NEUTRAL",
+            signal="BEARISH" if (p_vol26 is not None and p_vol26 <= -0.45) else "NEUTRAL",
         ),
     ]
     trend_summary = (
@@ -1648,13 +1657,12 @@ def compute_macro_scorecard(panel: pd.DataFrame) -> LongTermMacroScorecard:
     ry_10y = _val("real_yield_10y")
     hyg12 = _val("hyg_ret12")
     nfci26 = _val("nfci_chg26w")
-    u_parts = [
-        _z_tanh("dxy_ret26", -1.0, 0.05),
-        _z_tanh("real_yield_chg12", -1.0, 0.35) if "real_yield_chg12" in panel.columns else None,
-        float(np.tanh(-(ry_10y - 1.5) / 1.0)) if ry_10y is not None else None,
-        _z_tanh("hyg_ret12", 1.0, 0.04) if "hyg_ret12" in panel.columns else None,
-        _z_tanh("nfci_chg26w", -1.0, 0.30) if "nfci_chg26w" in panel.columns else None,
-    ]
+    p_dxy26 = _z_tanh("dxy_ret26", -1.0, 0.05)
+    p_ry_chg12 = _z_tanh("real_yield_chg12", -1.0, 0.35) if "real_yield_chg12" in panel.columns else None
+    p_ry10y = float(np.tanh(-(ry_10y - 1.5) / 1.0)) if ry_10y is not None else None
+    p_hyg12 = _z_tanh("hyg_ret12", 1.0, 0.04) if "hyg_ret12" in panel.columns else None
+    p_nfci26 = _z_tanh("nfci_chg26w", -1.0, 0.30) if "nfci_chg26w" in panel.columns else None
+    u_parts = [p_dxy26, p_ry_chg12, p_ry10y, p_hyg12, p_nfci26]
     u_valid = [x for x in u_parts if x is not None]
     usd_score = float(np.clip(np.mean(u_valid) if u_valid else 0.0, -1.0, 1.0))
     usd_stance = _stance_from_score(usd_score)
@@ -1663,19 +1671,19 @@ def compute_macro_scorecard(panel: pd.DataFrame) -> LongTermMacroScorecard:
             name="US Dollar 26W Trend",
             value=dxy26,
             formatted_value=_fmt_pct(dxy26),
-            signal=_stance_from_score(-(dxy26 or 0.0) / 0.025) if dxy26 is not None else "NEUTRAL",
+            signal=_stance_from_score(p_dxy26) if p_dxy26 is not None else "NEUTRAL",
         ),
         LongTermPillarMetric(
             name="10Y Real Yield 12W Chg",
             value=ry_chg12,
             formatted_value=_fmt_bps_pp(ry_chg12),
-            signal=_stance_from_score(-(ry_chg12 or 0.0) / 0.25) if ry_chg12 is not None else "NEUTRAL",
+            signal=_stance_from_score(p_ry_chg12) if p_ry_chg12 is not None else "NEUTRAL",
         ),
         LongTermPillarMetric(
             name="10Y US Real Yield",
             value=ry_10y,
             formatted_value=f"{ry_10y:.2f}%" if ry_10y is not None else "n/a",
-            signal="BEARISH" if (ry_10y is not None and ry_10y > 2.2) else ("BULLISH" if (ry_10y is not None and ry_10y < 0.8) else "NEUTRAL"),
+            signal=_stance_from_score(p_ry10y) if p_ry10y is not None else "NEUTRAL",
         ),
     ]
     if "hyg_ret12" in panel.columns:
@@ -1684,7 +1692,7 @@ def compute_macro_scorecard(panel: pd.DataFrame) -> LongTermMacroScorecard:
                 name="US High-Yield Credit (HYG) 12W",
                 value=hyg12,
                 formatted_value=_fmt_pct(hyg12),
-                signal=_stance_from_score((hyg12 or 0.0) / 0.025) if hyg12 is not None else "NEUTRAL",
+                signal=_stance_from_score(p_hyg12) if p_hyg12 is not None else "NEUTRAL",
             )
         )
     if "nfci_chg26w" in panel.columns:
@@ -1693,7 +1701,7 @@ def compute_macro_scorecard(panel: pd.DataFrame) -> LongTermMacroScorecard:
                 name="Financial Conditions (NFCI 26W)",
                 value=nfci26,
                 formatted_value=f"{nfci26:+.2f}" if nfci26 is not None else "n/a",
-                signal=_stance_from_score(-(nfci26 or 0.0) / 0.20) if nfci26 is not None else "NEUTRAL",
+                signal=_stance_from_score(p_nfci26) if p_nfci26 is not None else "NEUTRAL",
             )
         )
     usd_summary = (
@@ -1710,14 +1718,13 @@ def compute_macro_scorecard(panel: pd.DataFrame) -> LongTermMacroScorecard:
     smh_vs = _val("smh_vs_hg_12w")
     ewy_vs = _val("ewy_vs_hg_12w")
     cn_cli12 = _val("oecd_cn_cli_chg12w")
-    c_parts = [
-        _z_tanh("fxa_ret26", 1.0, 0.05) if "fxa_ret26" in panel.columns else None,
-        _z_tanh("gxc_ret12", 1.0, 0.08) if "gxc_ret12" in panel.columns else None,
-        _z_tanh("usdcnh_ret12", -1.0, 0.03) if "usdcnh_ret12" in panel.columns else None,
-        _z_tanh("smh_vs_hg_12w", 1.0, 0.12) if "smh_vs_hg_12w" in panel.columns else None,
-        _z_tanh("ewy_vs_hg_12w", 1.0, 0.08) if "ewy_vs_hg_12w" in panel.columns else None,
-        _z_tanh("oecd_cn_cli_chg12w", 1.0, 0.50) if "oecd_cn_cli_chg12w" in panel.columns else None,
-    ]
+    p_fxa26 = _z_tanh("fxa_ret26", 1.0, 0.05) if "fxa_ret26" in panel.columns else None
+    p_gxc12 = _z_tanh("gxc_ret12", 1.0, 0.08) if "gxc_ret12" in panel.columns else None
+    p_usdcnh12 = _z_tanh("usdcnh_ret12", -1.0, 0.03) if "usdcnh_ret12" in panel.columns else None
+    p_smh_vs = _z_tanh("smh_vs_hg_12w", 1.0, 0.12) if "smh_vs_hg_12w" in panel.columns else None
+    p_ewy_vs = _z_tanh("ewy_vs_hg_12w", 1.0, 0.08) if "ewy_vs_hg_12w" in panel.columns else None
+    p_cn_cli12 = _z_tanh("oecd_cn_cli_chg12w", 1.0, 0.50) if "oecd_cn_cli_chg12w" in panel.columns else None
+    c_parts = [p_fxa26, p_gxc12, p_usdcnh12, p_smh_vs, p_ewy_vs, p_cn_cli12]
     c_valid = [x for x in c_parts if x is not None]
     china_score = float(np.clip(np.mean(c_valid) if c_valid else 0.0, -1.0, 1.0))
     china_stance = _stance_from_score(china_score)
@@ -1726,13 +1733,13 @@ def compute_macro_scorecard(panel: pd.DataFrame) -> LongTermMacroScorecard:
             name="AUD Commodity FX 26W",
             value=fxa26,
             formatted_value=_fmt_pct(fxa26),
-            signal=_stance_from_score((fxa26 or 0.0) / 0.03) if fxa26 is not None else "NEUTRAL",
+            signal=_stance_from_score(p_fxa26) if p_fxa26 is not None else "NEUTRAL",
         ),
         LongTermPillarMetric(
             name="China Equities (GXC) 12W",
             value=gxc12,
             formatted_value=_fmt_pct(gxc12),
-            signal=_stance_from_score((gxc12 or 0.0) / 0.05) if gxc12 is not None else "NEUTRAL",
+            signal=_stance_from_score(p_gxc12) if p_gxc12 is not None else "NEUTRAL",
         ),
     ]
     if "usdcnh_ret12" in panel.columns:
@@ -1741,7 +1748,7 @@ def compute_macro_scorecard(panel: pd.DataFrame) -> LongTermMacroScorecard:
                 name="USD/CNH 12W Move",
                 value=usdcnh12,
                 formatted_value=_fmt_pct(usdcnh12),
-                signal=_stance_from_score(-(usdcnh12 or 0.0) / 0.025) if usdcnh12 is not None else "NEUTRAL",
+                signal=_stance_from_score(p_usdcnh12) if p_usdcnh12 is not None else "NEUTRAL",
             )
         )
     if "smh_vs_hg_12w" in panel.columns:
@@ -1750,7 +1757,7 @@ def compute_macro_scorecard(panel: pd.DataFrame) -> LongTermMacroScorecard:
                 name="AI / Semis CapEx vs HG (12W)",
                 value=smh_vs,
                 formatted_value=_fmt_pct(smh_vs),
-                signal=_stance_from_score((smh_vs or 0.0) / 0.06) if smh_vs is not None else "NEUTRAL",
+                signal=_stance_from_score(p_smh_vs) if p_smh_vs is not None else "NEUTRAL",
             )
         )
     if "ewy_vs_hg_12w" in panel.columns:
@@ -1759,7 +1766,7 @@ def compute_macro_scorecard(panel: pd.DataFrame) -> LongTermMacroScorecard:
                 name="Korea Exports (EWY) vs HG (12W)",
                 value=ewy_vs,
                 formatted_value=_fmt_pct(ewy_vs),
-                signal=_stance_from_score((ewy_vs or 0.0) / 0.05) if ewy_vs is not None else "NEUTRAL",
+                signal=_stance_from_score(p_ewy_vs) if p_ewy_vs is not None else "NEUTRAL",
             )
         )
     if "oecd_cn_cli_chg12w" in panel.columns:
@@ -1768,7 +1775,7 @@ def compute_macro_scorecard(panel: pd.DataFrame) -> LongTermMacroScorecard:
                 name="OECD China CLI 12W Chg",
                 value=cn_cli12,
                 formatted_value=f"{cn_cli12:+.2f}" if cn_cli12 is not None else "n/a",
-                signal=_stance_from_score((cn_cli12 or 0.0) / 0.25) if cn_cli12 is not None else "NEUTRAL",
+                signal=_stance_from_score(p_cn_cli12) if p_cn_cli12 is not None else "NEUTRAL",
             )
         )
     china_summary = (
@@ -1782,12 +1789,11 @@ def compute_macro_scorecard(panel: pd.DataFrame) -> LongTermMacroScorecard:
     copx_vs = _val("copx_vs_hg_12w")
     xme_vs = _val("xme_vs_hg_12w")
     hg_gc12 = _val("hg_gc_ret12")
-    x_parts = [
-        _z_tanh("miners_vs_hg_12w", 1.0, 0.08) if "miners_vs_hg_12w" in panel.columns else None,
-        _z_tanh("copx_vs_hg_12w", 1.0, 0.08) if "copx_vs_hg_12w" in panel.columns else None,
-        _z_tanh("xme_vs_hg_12w", 1.0, 0.08) if "xme_vs_hg_12w" in panel.columns else None,
-        _z_tanh("hg_gc_ret12", 1.0, 0.08) if "hg_gc_ret12" in panel.columns else None,
-    ]
+    p_miners = _z_tanh("miners_vs_hg_12w", 1.0, 0.08) if "miners_vs_hg_12w" in panel.columns else None
+    p_copx = _z_tanh("copx_vs_hg_12w", 1.0, 0.08) if "copx_vs_hg_12w" in panel.columns else None
+    p_xme = _z_tanh("xme_vs_hg_12w", 1.0, 0.08) if "xme_vs_hg_12w" in panel.columns else None
+    p_hg_gc12 = _z_tanh("hg_gc_ret12", 1.0, 0.08) if "hg_gc_ret12" in panel.columns else None
+    x_parts = [p_miners, p_copx, p_xme, p_hg_gc12]
     x_valid = [x for x in x_parts if x is not None]
     cross_score = float(np.clip(np.mean(x_valid) if x_valid else 0.0, -1.0, 1.0))
     cross_stance = _stance_from_score(cross_score)
@@ -1796,19 +1802,19 @@ def compute_macro_scorecard(panel: pd.DataFrame) -> LongTermMacroScorecard:
             name="Major Miners vs HG=F (12W)",
             value=miners_vs,
             formatted_value=_fmt_pct(miners_vs),
-            signal=_stance_from_score((miners_vs or 0.0) / 0.04) if miners_vs is not None else "NEUTRAL",
+            signal=_stance_from_score(p_miners) if p_miners is not None else "NEUTRAL",
         ),
         LongTermPillarMetric(
             name="COPX vs HG=F (12W)",
             value=copx_vs,
             formatted_value=_fmt_pct(copx_vs),
-            signal=_stance_from_score((copx_vs or 0.0) / 0.04) if copx_vs is not None else "NEUTRAL",
+            signal=_stance_from_score(p_copx) if p_copx is not None else "NEUTRAL",
         ),
         LongTermPillarMetric(
             name="Metals & Mining vs HG=F (12W)",
             value=xme_vs,
             formatted_value=_fmt_pct(xme_vs),
-            signal=_stance_from_score((xme_vs or 0.0) / 0.04) if xme_vs is not None else "NEUTRAL",
+            signal=_stance_from_score(p_xme) if p_xme is not None else "NEUTRAL",
         ),
     ]
     if "hg_gc_ret12" in panel.columns:
@@ -1817,7 +1823,7 @@ def compute_macro_scorecard(panel: pd.DataFrame) -> LongTermMacroScorecard:
                 name="Copper / Gold Ratio 12W",
                 value=hg_gc12,
                 formatted_value=_fmt_pct(hg_gc12),
-                signal=_stance_from_score((hg_gc12 or 0.0) / 0.05) if hg_gc12 is not None else "NEUTRAL",
+                signal=_stance_from_score(p_hg_gc12) if p_hg_gc12 is not None else "NEUTRAL",
             )
         )
     cross_summary = (
@@ -1883,6 +1889,8 @@ def compute_macro_scorecard(panel: pd.DataFrame) -> LongTermMacroScorecard:
         cot_z = _val("cot_mm_crowding_z156")
         spec_prod_div = _val("cot_spec_vs_prod_div")
 
+        p_lme_chg12 = _z_tanh("lme_stock_chg12w", -1.0, 0.20) if "lme_stock_chg12w" in panel.columns else None
+
         if lme_spr is not None and lme_spr >= 0.008:
             # Extreme backwardation (>= +0.8%) historically precedes peak-squeeze mean reversion
             # (15Y 60D IC = -0.21, 120D IC = -0.22).
@@ -1895,14 +1903,11 @@ def compute_macro_scorecard(panel: pd.DataFrame) -> LongTermMacroScorecard:
         # 2025-2026 regime-aware COMEX-LME arb polarity: widening reflects US onshore physical pull
         # (bullish) unless stretched to extreme tariff/squeeze dislocation (>= +2.0 sigma -> contrarian bearish).
         arb_part: Optional[float] = None
-        arb_signal: StanceType = "NEUTRAL"
         if "comex_lme_arb_chg4w" in panel.columns:
             if arb_z52 is not None and arb_z52 >= 2.0:
                 arb_part = float(-min(0.70, 0.35 + 0.15 * (arb_z52 - 2.0)))
-                arb_signal = "BEARISH"
             else:
                 arb_part = _z_tanh("comex_lme_arb_chg4w", 1.0, 0.015)
-                arb_signal = _stance_from_score((arb_chg4w or 0.0) / 0.015) if arb_chg4w is not None else "NEUTRAL"
 
         # Prefer 3Y stock scarcity percentile when available; fall back to 52W Z-score.
         use_pctl_3y = "lme_stock_pctl_3y" in panel.columns and lme_pctl_3y is not None
@@ -1914,21 +1919,28 @@ def compute_macro_scorecard(panel: pd.DataFrame) -> LongTermMacroScorecard:
         else:
             lme_level_part = None
 
+        # Moderate net long reflects constructive speculative demand, but extreme >=1.8 sigma crowding warns of reversal
+        cot_part: Optional[float] = None
+        if cot_net is not None:
+            if cot_z is not None and abs(cot_z) >= 1.8:
+                cot_part = float(-np.sign(cot_z) * min(0.75, 0.20 + 0.35 * (abs(cot_z) - 1.8)))
+            else:
+                cot_part = _z_tanh("cot_mm_net_pct_oi", 1.0, 0.12)
+
+        spec_prod_part: Optional[float] = (
+            _z_tanh("cot_spec_vs_prod_div", -1.0, 0.25)
+            if ("cot_spec_vs_prod_div" in panel.columns and spec_prod_div is not None)
+            else None
+        )
+
         p_parts: list[Optional[float]] = [
-            _z_tanh("lme_stock_chg12w", -1.0, 0.20) if "lme_stock_chg12w" in panel.columns else None,
+            p_lme_chg12,
             lme_level_part,
             lme_spr_part,
             arb_part,
+            cot_part,
+            spec_prod_part,
         ]
-        # Moderate net long reflects constructive speculative demand, but extreme >1.8 sigma crowding warns of reversal
-        if cot_net is not None:
-            if cot_z is not None and abs(cot_z) >= 1.8:
-                p_parts.append(float(-np.sign(cot_z) * min(0.75, 0.35 * (abs(cot_z) - 1.5))))
-            else:
-                p_parts.append(_z_tanh("cot_mm_net_pct_oi", 1.0, 0.12))
-        if "cot_spec_vs_prod_div" in panel.columns and spec_prod_div is not None:
-            p_parts.append(_z_tanh("cot_spec_vs_prod_div", -1.0, 0.25))
-
         p_valid = [x for x in p_parts if x is not None]
         phys_score = float(np.clip(np.mean(p_valid) if p_valid else 0.0, -1.0, 1.0))
         phys_stance = _stance_from_score(phys_score)
@@ -1940,17 +1952,16 @@ def compute_macro_scorecard(panel: pd.DataFrame) -> LongTermMacroScorecard:
                     name="LME Stock 12W Chg",
                     value=lme_chg12,
                     formatted_value=_fmt_pct(lme_chg12),
-                    signal=_stance_from_score(-(lme_chg12 or 0.0) / 0.12) if lme_chg12 is not None else "NEUTRAL",
+                    signal=_stance_from_score(p_lme_chg12) if p_lme_chg12 is not None else "NEUTRAL",
                 )
             )
         if use_pctl_3y:
-            pctl_sig: StanceType = "BULLISH" if lme_pctl_3y < 0.35 else ("BEARISH" if lme_pctl_3y > 0.65 else "NEUTRAL")
             phys_metrics.append(
                 LongTermPillarMetric(
                     name="LME Stock 3Y Percentile",
                     value=lme_pctl_3y,
                     formatted_value=f"{lme_pctl_3y * 100:.0f}th",
-                    signal=pctl_sig,
+                    signal=_stance_from_score(lme_level_part) if lme_level_part is not None else "NEUTRAL",
                 )
             )
         elif "lme_stock_z52" in panel.columns:
@@ -1959,24 +1970,16 @@ def compute_macro_scorecard(panel: pd.DataFrame) -> LongTermMacroScorecard:
                     name="LME Stock 52W Z",
                     value=lme_z52,
                     formatted_value=f"{lme_z52:+.2f}σ" if lme_z52 is not None else "n/a",
-                    signal=_stance_from_score(-(lme_z52 or 0.0) / 1.5) if lme_z52 is not None else "NEUTRAL",
+                    signal=_stance_from_score(lme_level_part) if lme_level_part is not None else "NEUTRAL",
                 )
             )
         if "lme_cash_3m_spread_pct" in panel.columns:
-            spr_sig: StanceType = "NEUTRAL"
-            if lme_spr is not None:
-                if lme_spr >= 0.008:
-                    spr_sig = "BEARISH"
-                elif lme_spr > 0.002:
-                    spr_sig = "BULLISH"
-                elif lme_spr < -0.012:
-                    spr_sig = "BEARISH"
             phys_metrics.append(
                 LongTermPillarMetric(
                     name="LME Cash–3M Spread",
                     value=lme_spr,
                     formatted_value=_fmt_pct(lme_spr, signed=True),
-                    signal=spr_sig,
+                    signal=_stance_from_score(lme_spr_part) if lme_spr_part is not None else "NEUTRAL",
                 )
             )
         if "comex_lme_arb_chg4w" in panel.columns:
@@ -1985,23 +1988,16 @@ def compute_macro_scorecard(panel: pd.DataFrame) -> LongTermMacroScorecard:
                     name="COMEX–LME Arb (4W Chg)",
                     value=arb_chg4w,
                     formatted_value=_fmt_pct(arb_chg4w),
-                    signal=arb_signal,
+                    signal=_stance_from_score(arb_part) if arb_part is not None else "NEUTRAL",
                 )
             )
         if "cot_mm_net_pct_oi" in panel.columns:
-            cot_signal: StanceType = "NEUTRAL"
-            if cot_z is not None and cot_z >= 2.0:
-                cot_signal = "BEARISH"  # crowded long squeeze/unwind risk
-            elif cot_z is not None and cot_z <= -2.0:
-                cot_signal = "BULLISH"  # crowded short squeeze potential
-            elif cot_net is not None:
-                cot_signal = _stance_from_score(cot_net / 0.10)
             phys_metrics.append(
                 LongTermPillarMetric(
                     name="CFTC Funds Net (% OI)",
                     value=cot_net,
                     formatted_value=_fmt_pct(cot_net),
-                    signal=cot_signal,
+                    signal=_stance_from_score(cot_part) if cot_part is not None else "NEUTRAL",
                 )
             )
         if "cot_spec_vs_prod_div" in panel.columns and spec_prod_div is not None:
@@ -2010,7 +2006,7 @@ def compute_macro_scorecard(panel: pd.DataFrame) -> LongTermMacroScorecard:
                     name="Spec vs Producer Divergence",
                     value=spec_prod_div,
                     formatted_value=_fmt_pct(spec_prod_div),
-                    signal=_stance_from_score(-spec_prod_div / 0.25),
+                    signal=_stance_from_score(spec_prod_part) if spec_prod_part is not None else "NEUTRAL",
                 )
             )
 

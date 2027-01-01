@@ -27,7 +27,7 @@ const CANONICAL_AXES: ReadonlyArray<{ key: LongTermPillarKey; shortLabel: string
   { key: 'physical_positioning', shortLabel: 'Physical & Pos.', fallbackLabel: 'Physical & Positioning' },
 ];
 
-const RING_LEVELS = [20, 40, 60, 80, 100] as const;
+const RING_LEVELS = [25, 50, 75, 100] as const;
 const CX = 190;
 const CY = 160;
 const RADIUS = 98;
@@ -290,7 +290,7 @@ export const CopperRadarCard = memo(function CopperRadarCard({
                 <polygon
                   key={level}
                   points={ringPoints}
-                  className={clsx('cm-radar-ring', level === 60 && 'cm-radar-ring--mid')}
+                  className={clsx('cm-radar-ring', level === 50 && 'cm-radar-ring--mid')}
                 />
               );
             })}

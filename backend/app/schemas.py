@@ -78,6 +78,10 @@ class DirectionalCorridorBlock(BaseModel):
     zone_high_price: Optional[float] = None
     invalidation_return: Optional[float] = None
     invalidation_price: Optional[float] = None
+    invalidation_source: Optional[str] = Field(
+        None,
+        description="tactical_5d | quantile_corridor",
+    )
     hold_low_return: Optional[float] = None
     hold_high_return: Optional[float] = None
     hold_low_price: Optional[float] = None

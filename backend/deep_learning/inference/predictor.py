@@ -1678,17 +1678,43 @@ def _compute_directional_corridor(
     tac = tactical_5d if isinstance(tactical_5d, dict) else {}
     stance = str(tac.get("stance") or "").upper()
     signal_active = bool(tac.get("signal_active"))
+    tac_inv_ret = _fin(tac.get("invalidation_return"))
+    tac_inv_px = _fin(tac.get("invalidation_price"))
+    inv_source: Optional[str] = None
+    inv_px: Optional[float] = None
 
     if signal_active and stance == "BULLISH":
         mode = "bull_target"
         z_lo = 0.5 * (med + q75)
         z_hi = q75
-        inv = q25
+        if tac_inv_ret is not None and tac_inv_ret < 0.0:
+            inv = tac_inv_ret
+            inv_px = (
+                round(tac_inv_px, 4)
+                if (tac_inv_px is not None and tac_inv_px > 0.0)
+                else _px(inv)
+            )
+            inv_source = "tactical_5d"
+        else:
+            inv = q25
+            inv_px = _px(q25)
+            inv_source = "quantile_corridor"
     elif signal_active and stance == "BEARISH":
         mode = "bear_target"
         z_lo = q25
         z_hi = 0.5 * (med + q25)
-        inv = q75
+        if tac_inv_ret is not None and tac_inv_ret > 0.0:
+            inv = tac_inv_ret
+            inv_px = (
+                round(tac_inv_px, 4)
+                if (tac_inv_px is not None and tac_inv_px > 0.0)
+                else _px(inv)
+            )
+            inv_source = "tactical_5d"
+        else:
+            inv = q75
+            inv_px = _px(q75)
+            inv_source = "quantile_corridor"
     else:
         mode = "hold_zone"
         z_lo = q25
@@ -1702,7 +1728,8 @@ def _compute_directional_corridor(
         "zone_low_price": _px(z_lo),
         "zone_high_price": _px(z_hi),
         "invalidation_return": round(inv, 6) if inv is not None else None,
-        "invalidation_price": _px(inv),
+        "invalidation_price": inv_px if inv is not None else None,
+        "invalidation_source": inv_source,
         "hold_low_return": round(q25, 6),
         "hold_high_return": round(q75, 6),
         "hold_low_price": _px(q25),

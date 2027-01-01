@@ -192,6 +192,11 @@ export const EN_MESSAGES = {
   'ticket.historicalAvail': 'Historical prices remain available while the forecast refreshes.',
   'ticket.delayed': 'Delayed',
   'ticket.delayedTitle': 'The forecast baseline close is {days} calendar days old.',
+  'ticket.staleSnapshot': 'Stale snapshot',
+  'ticket.staleReasonsTitle': 'Forecast snapshot needs refresh: {reasons}',
+  'ticket.priceStress': 'Price Stress',
+  'ticket.eventRiskHigh': 'Event Risk: High',
+  'ticket.eventRiskElevated': 'Event Risk: Elevated',
   'ticket.from': 'from',
   'ticket.anomaly': 'Unusual model output detected. Review model validation before relying on this forecast.',
   'ticket.range80': '80% Risk Envelope',
@@ -603,6 +608,8 @@ export const EN_MESSAGES = {
   'lt.dataWindow': '{start} to {end} · {bars} weeks ({years}y)',
   'lt.weeklyCommittee': 'Weekly macro committee',
   'lt.asOf': 'As of {date}',
+  'lt.netSharpe4bp': 'Net SR (4bp)',
+  'lt.feedDegraded': 'Missing feeds: {feeds}',
 
   // News
   'news.panelAria': 'News intelligence',

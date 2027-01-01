@@ -27,6 +27,32 @@ function finite(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value);
 }
 
+/**
+ * Shared predicate distinguishing calm statistical price stress from elevated
+ * or high exogenous catalyst event risk without contaminating price stress math.
+ */
+export function resolveCatalystEventRiskLevel(
+  volStress: VolatilityStressBlock | null | undefined,
+  catalystRadar: CatalystRadar | null | undefined,
+): 'HIGH' | 'ELEVATED' | null {
+  if (
+    !volStress?.enabled ||
+    volStress.regime !== 'CALM' ||
+    !catalystRadar ||
+    catalystRadar.status === 'QUIET'
+  ) {
+    return null;
+  }
+  if (catalystRadar.volatility_risk_tier === 'HIGH') return 'HIGH';
+  if (
+    catalystRadar.volatility_risk_tier === 'ELEVATED' ||
+    catalystRadar.cone_override_warning
+  ) {
+    return 'ELEVATED';
+  }
+  return null;
+}
+
 export interface Tactical5DTicketProps {
   tftAnalysis: TFTAnalysisResponse | null;
   tftDegraded: boolean;
@@ -42,6 +68,7 @@ export interface Tactical5DTicketProps {
   tftReferencePrice: number | null | undefined;
   tftBaselineIsStale: boolean;
   tftStalenessDays: number;
+  tftInvalidReasons?: string[];
   tftAnomaly: boolean | undefined;
   coneSkewRatio: number | null;
   coneSkewBadge: string | null;
@@ -72,6 +99,7 @@ export const Tactical5DTicket = memo(function Tactical5DTicket({
   tftReferencePrice,
   tftBaselineIsStale,
   tftStalenessDays,
+  tftInvalidReasons = [],
   tftAnomaly,
   coneSkewRatio,
   coneSkewBadge,
@@ -221,10 +249,17 @@ export const Tactical5DTicket = memo(function Tactical5DTicket({
                 )}
                 {tftBaselineIsStale && (
                   <span
-                    title={t('ticket.delayedTitle', { days: fmt.int(tftStalenessDays) })}
+                    data-testid="tft-stale-badge"
+                    title={
+                      tftInvalidReasons.length > 0
+                        ? t('ticket.staleReasonsTitle', { reasons: tftInvalidReasons.join(', ') })
+                        : t('ticket.delayedTitle', { days: fmt.int(tftStalenessDays) })
+                    }
                     className="cm-stale-flag"
                   >
-                    {t('ticket.delayed')} {fmt.int(tftStalenessDays)}{fmt.lower(t('chart.daySuffix'))}
+                    {tftStalenessDays > 0
+                      ? `${t('ticket.delayed')} ${fmt.int(tftStalenessDays)}${fmt.lower(t('chart.daySuffix'))}`
+                      : t('ticket.staleSnapshot')}
                   </span>
                 )}
               </div>
@@ -330,11 +365,28 @@ export const Tactical5DTicket = memo(function Tactical5DTicket({
 
             {/* Block 3: Concise Market Stress Line + Catalyst Alert + Collapsible Quant Breakdown */}
             <div className="cm-ticket-section cm-ticket-stress-block">
-              {volStress?.enabled ? (
+              {volStress?.enabled ? (() => {
+                const eventRiskLevel = resolveCatalystEventRiskLevel(volStress, catalystRadar);
+                const eventRiskText =
+                  eventRiskLevel === 'HIGH'
+                    ? t('ticket.eventRiskHigh')
+                    : eventRiskLevel === 'ELEVATED'
+                      ? t('ticket.eventRiskElevated')
+                      : null;
+                return (
                 <div data-testid="har-gjr-stress-readout" className="cm-stress-compact">
                   <div className="cm-stress-compact__main">
                     <span>
-                      {t('header.stress')}: <strong className={volStressTone}>{volStressLabel}</strong>
+                      {eventRiskText ? t('ticket.priceStress') : t('header.stress')}:{' '}
+                      <strong className={volStressTone}>{volStressLabel}</strong>
+                      {eventRiskText && (
+                        <>
+                          {' · '}
+                          <strong className="cm-tone-copper" data-testid="catalyst-event-risk-badge">
+                            {eventRiskText}
+                          </strong>
+                        </>
+                      )}
                     </span>
                     <span className="cm-tabular cm-stress-compact__meta">
                       {[
@@ -345,7 +397,8 @@ export const Tactical5DTicket = memo(function Tactical5DTicket({
                     </span>
                   </div>
                 </div>
-              ) : (
+                );
+              })() : (
                 <div className="cm-stress-compact__main">
                   <span>{t('header.stress')}: <strong>{localizeRiskLevel(tftAnalysis.risk_level, readyLocale, t)}</strong></span>
                 </div>

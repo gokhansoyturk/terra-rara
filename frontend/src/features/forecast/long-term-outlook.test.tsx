@@ -436,7 +436,7 @@ describe('LongTermOutlookPanel', () => {
         '60D': {
           ...OUTLOOK_FIXTURE.validation['60D'],
           mae_vs_naive_zero: 0.98,
-          magnitude_ratio: 0.12,
+          magnitude_ratio: 0.05,
           sized_sharpe_ratio: 0.18,
         },
       },

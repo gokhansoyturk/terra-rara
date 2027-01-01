@@ -117,6 +117,7 @@ export interface DirectionalCorridorBlock {
   zone_high_price?: number | null;
   invalidation_return?: number | null;
   invalidation_price?: number | null;
+  invalidation_source?: 'tactical_5d' | 'quantile_corridor' | string | null;
   hold_low_return?: number | null;
   hold_high_return?: number | null;
   hold_low_price?: number | null;
@@ -385,6 +386,9 @@ export interface TFTAnalysisResponse {
   model_state?: string;
   quality_state?: string;
   is_forecast_healthy?: boolean;
+  is_stale?: boolean;
+  baseline_staleness_days?: number;
+  snapshot_invalid_reasons?: string[];
   message?: string;
   direction?: 'BULLISH' | 'BEARISH' | 'NEUTRAL';
   weekly_trend?: 'BULLISH' | 'BEARISH' | 'NEUTRAL';
@@ -595,6 +599,45 @@ export interface LongTermHorizonPreviousState {
   signal_active?: boolean | null;
 }
 
+export type LongTermInvalidationMode =
+  | 'bull_invalidation'
+  | 'bear_invalidation'
+  | 'breakout_watch';
+
+export type LongTermTakeawayKind =
+  | 'drivers'
+  | 'drivers_extra'
+  | 'committee_consensus'
+  | 'committee_split'
+  | 'pillars_balance'
+  | 'selective_metric'
+  | 'hold_zone';
+
+export interface LongTermInvalidationSpec {
+  mode: LongTermInvalidationMode;
+  trigger_price?: number | null;
+  trigger_return?: number | null;
+  price_low?: number | null;
+  price_high?: number | null;
+  return_low?: number | null;
+  return_high?: number | null;
+  driver_feature?: string | null;
+  driver_label: string;
+  driver_direction?: LongTermStance | null;
+}
+
+export interface LongTermTakeawayItem {
+  id: string;
+  kind: LongTermTakeawayKind;
+  direction: 'TAILWIND' | 'HEADWIND';
+  feature_keys?: string[];
+  labels?: string[];
+  ratio_num?: number | null;
+  ratio_den?: number | null;
+  lean?: LongTermStance | null;
+  conviction_label?: 'HIGH' | 'MEDIUM' | 'LOW' | null;
+}
+
 export interface LongTermHorizonForecast {
   horizon_key: LongTermHorizonKey;
   horizon_label: string;
@@ -634,6 +677,11 @@ export interface LongTermHorizonForecast {
   scenario_target_price?: number | null;
   invalidation_return?: number | null;
   invalidation_price?: number | null;
+  balance_band_low?: number | null;
+  balance_band_high?: number | null;
+  invalidation_spec?: LongTermInvalidationSpec | null;
+  structural_tailwinds?: LongTermTakeawayItem[];
+  structural_headwinds?: LongTermTakeawayItem[];
   previous?: LongTermHorizonPreviousState | null;
   components: LongTermEnsembleComponents;
   key_drivers: LongTermDriverItem[];
@@ -741,6 +789,10 @@ export interface LongTermDataWindow {
   weekly_bars: number;
   years_covered: number;
   fred_macro_enabled: boolean;
+  oecd_cli_enabled?: boolean;
+  fred_series_loaded?: number;
+  fred_series_expected?: number;
+  missing_macro_series?: string[];
   physical_data_enabled?: boolean;
   cot_positioning_enabled?: boolean;
   symbols_used: string[];
