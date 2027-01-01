@@ -22,7 +22,7 @@ import {
   type HeatmapNode,
 } from './heatmap-layout';
 import { recordCommit, recordLongTask } from './performance';
-import { getMarketSessionState, type MarketSessionInfo } from './heatmap-utils';
+import { getGlobalSessionSummary, type MarketSessionInfo } from './heatmap-utils';
 import { useMarketHeatmap } from '../../hooks/useQueries';
 import { ViewState } from '../../components/ui/ViewState';
 import { RefreshButton } from '../../components/ui/RefreshButton';
@@ -329,12 +329,19 @@ export const HeatmapPanel: React.FC = () => {
   const [dimensions, setDimensions] = useState({ width: 0, height: 661 });
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
-  const [sessionInfo, setSessionInfo] = useState<MarketSessionInfo>(() => getMarketSessionState());
+  const [sessionState, setSessionState] = useState<{ usSession: MarketSessionInfo; futuresOpen: boolean }>(() =>
+    getGlobalSessionSummary(),
+  );
+  const sessionInfo = sessionState.usSession;
 
   useEffect(() => {
     const syncSession = () => {
-      const next = getMarketSessionState();
-      setSessionInfo((prev) => (prev.session === next.session ? prev : next));
+      const next = getGlobalSessionSummary();
+      setSessionState((prev) =>
+        prev.usSession.session === next.usSession.session && prev.futuresOpen === next.futuresOpen
+          ? prev
+          : next,
+      );
     };
     const timer = window.setInterval(syncSession, 30_000);
     return () => window.clearInterval(timer);
@@ -596,6 +603,7 @@ export const HeatmapPanel: React.FC = () => {
             meta={meta}
             hasSnapshot={!!rawData}
             sessionInfo={sessionInfo}
+            futuresOpen={sessionState.futuresOpen}
           />
         )}
 

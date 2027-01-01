@@ -9,9 +9,6 @@ function finite(value: unknown): value is number {
 
 export interface Tactical5DScenarioCardProps {
   tactical5d: Tactical5DScenarioBlock;
-  coneSkewRatio?: number | null;
-  t1Impulse?: string | null;
-  t1Return?: number | null;
 }
 
 export const Tactical5DScenarioCard = memo(function Tactical5DScenarioCard({

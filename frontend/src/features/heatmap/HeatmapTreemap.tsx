@@ -10,7 +10,7 @@ import {
 import { CategoryTiles, LeafTiles } from './HeatmapTiles';
 import { revealTierLogos } from './CompanyLogo';
 import { heatmapMetrics, recordLayout } from './performance';
-import type { MarketSession } from './heatmap-utils';
+import { formatYahooQuoteTicker, type MarketSession } from './heatmap-utils';
 import { usePreferences } from '../../contexts/PreferencesContext';
 
 const MIN_ZOOM = 1;
@@ -891,7 +891,7 @@ const HeatmapTreemap = memo(function HeatmapTreemap({
         const leafId = target?.dataset.hmLeafId;
         const item = leafId ? leafById.get(leafId)?.data as HeatmapData | undefined : undefined;
         if (!item || item.aggregateCount) return;
-        const ticker = item.name.trim().toUpperCase().replace(/\./g, '-');
+        const ticker = formatYahooQuoteTicker(item.name);
         window.open(`https://finance.yahoo.com/quote/${encodeURIComponent(ticker)}`, '_blank', 'noopener,noreferrer');
       }}
       onKeyDown={(event) => {

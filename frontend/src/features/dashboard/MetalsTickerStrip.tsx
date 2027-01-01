@@ -61,10 +61,13 @@ function collectHeatmapLeaves(node: unknown, out: Map<string, TickerQuote>) {
 
 function formatTickerPrice(price: number, symbol: string, fmt: LocaleFormatters): string {
   const decimals = PRIORITY_MAP.get(symbol)?.decimals ?? 2;
-  if (decimals === 0 || price >= 1000) {
-    return fmt.int(Math.round(price));
+  if (symbol === 'DX-Y.NYB') {
+    return fmt.num(price, 2);
   }
-  return fmt.num(price, decimals);
+  if (decimals === 0 || price >= 1000) {
+    return `$${fmt.int(Math.round(price))}`;
+  }
+  return fmt.price(price, decimals);
 }
 
 export interface MetalsTickerStripProps {
@@ -84,9 +87,9 @@ export const MetalsTickerStrip = memo(function MetalsTickerStrip({ onSelectMap }
     );
   }, [heatmapQuery?.data]);
 
-  // Fallback to lightweight cached /api/market-prices only when heatmap cache has no matching rows yet.
+  // Fallback to lightweight cached /api/market-prices whenever any priority ticker is absent from heatmap cache.
   useEffect(() => {
-    if (heatmapQuotes.length >= 3 || typeof window === 'undefined') return;
+    if (heatmapQuotes.length >= PRIORITY_SYMBOLS.length || typeof window === 'undefined') return;
     let active = true;
     fetchMarketPrices()
       .then((res) => {
@@ -114,7 +117,14 @@ export const MetalsTickerStrip = memo(function MetalsTickerStrip({ onSelectMap }
     };
   }, [heatmapQuotes.length]);
 
-  const quotes = heatmapQuotes.length > 0 ? heatmapQuotes : fallbackPrices;
+  const quotes = useMemo<TickerQuote[]>(() => {
+    const merged = new Map<string, TickerQuote>();
+    for (const item of fallbackPrices) merged.set(item.symbol, item);
+    for (const item of heatmapQuotes) merged.set(item.symbol, item);
+    return Array.from(merged.values()).sort(
+      (a, b) => (PRIORITY_MAP.get(a.symbol)?.order ?? 99) - (PRIORITY_MAP.get(b.symbol)?.order ?? 99),
+    );
+  }, [fallbackPrices, heatmapQuotes]);
 
   const railRef = useRef<HTMLDivElement>(null);
   const trackRef = useRef<HTMLDivElement>(null);

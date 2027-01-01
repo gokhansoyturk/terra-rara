@@ -179,6 +179,7 @@ export interface HealthResponse {
   tft_reference_price_date?: string | null;
   price_bar_latest_date?: string | null;
   price_bar_staleness_days?: number | null;
+  accel_backend?: string | null;
 }
 
 export type LoadingState = 'idle' | 'loading' | 'success' | 'error';
@@ -393,6 +394,7 @@ export interface TFTAnalysisResponse {
   is_stale?: boolean;
   baseline_staleness_days?: number;
   snapshot_invalid_reasons?: string[];
+  return_space?: string | null;
   message?: string;
   direction?: 'BULLISH' | 'BEARISH' | 'NEUTRAL';
   weekly_trend?: 'BULLISH' | 'BEARISH' | 'NEUTRAL';
@@ -483,6 +485,10 @@ export interface ConsensusSignal {
   tft_return: number;
   xgb_direction: number;
   tft_direction: number;
+  tft_horizon?: string | null;
+  xgb_horizon?: string | null;
+  tft_degraded?: boolean;
+  degraded_reasons?: string[];
 }
 
 export interface QualityGateResponse {
@@ -510,6 +516,8 @@ export interface TFTModelSummaryResponse {
 }
 
 export interface BacktestReportResponse {
+  available?: boolean;
+  message?: string | null;
   report_date: string;
   summary_metrics: Record<string, any>;
   window_metrics: Array<Record<string, any>>;

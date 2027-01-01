@@ -48,7 +48,8 @@ from app.features import (
     build_shared_feature_frame,
 )
 from app.ai_engine import load_active_model_bundle
-from app.price_utils import finite_positive_price, latest_finite_price_bar
+from app.instruments import SPOT_COPPER_SYMBOLS
+from app.price_utils import exchange_local_date, finite_positive_price, is_weekend_bar, latest_finite_price_bar
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -131,26 +132,130 @@ _YFINANCE_CRUMB_CIRCUIT = YFinanceCrumbCircuitBreaker(
 )
 
 
-def _extract_yfinance_live_price(ticker: object, symbol: Optional[str] = None) -> Optional[float]:
-    """Extract live price from yfinance Ticker, falling back to chart endpoints on 401/crumb errors."""
+def _finite_float_val(value: object) -> Optional[float]:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError):
+        return None
+    return parsed if np.isfinite(parsed) else None
+
+
+def _latest_two_weekday_price_bars(session: Session, symbol: str) -> list[tuple]:
+    """Return up to the two most recent distinct weekday (date, close) pairs."""
+    try:
+        query = (
+            session.query(PriceBar)
+            .filter(PriceBar.symbol == symbol)
+            .order_by(PriceBar.date.desc())
+        )
+        if hasattr(query, "limit"):
+            query = query.limit(30)
+        rows = query.all() if hasattr(query, "all") else [query.first()]
+    except Exception:
+        return []
+
+    seen_dates = set()
+    result: list[tuple] = []
+    for bar in rows:
+        if bar is None or getattr(bar, "date", None) is None:
+            continue
+        close_val = finite_positive_price(getattr(bar, "close", None))
+        if close_val is None or is_weekend_bar(bar.date, symbol):
+            continue
+        local_day = exchange_local_date(bar.date, symbol)
+        if local_day is None or local_day in seen_dates:
+            continue
+        seen_dates.add(local_day)
+        result.append((local_day, close_val))
+        if len(result) >= 2:
+            break
+    return result
+
+
+def _read_fast_info_key(fast_info: object, keys: tuple[str, ...]) -> Optional[float]:
+    for key in keys:
+        val = None
+        if isinstance(fast_info, dict):
+            val = fast_info.get(key)
+        else:
+            try:
+                val = getattr(fast_info, key, None)
+            except Exception:
+                val = None
+            if val is None and hasattr(fast_info, "get"):
+                try:
+                    val = fast_info.get(key)
+                except Exception:
+                    val = None
+        valid = finite_positive_price(val)
+        if valid is not None:
+            return valid
+    return None
+
+
+def _extract_yfinance_live_quote(ticker: object, symbol: Optional[str] = None) -> Optional[dict]:
+    """Extract structured live/delayed/settled quote from yfinance Ticker."""
     global _YFINANCE_INFO_BLOCKED_UNTIL
     import time
 
     from app.heatmap import _fetch_ticker_info_safely
 
-    now = time.monotonic()
+    now_mono = time.monotonic()
+    now_utc = datetime.now(timezone.utc)
     _YFINANCE_CRUMB_CIRCUIT.blocked_until = _YFINANCE_INFO_BLOCKED_UNTIL
     _YFINANCE_CRUMB_CIRCUIT.cooldown_seconds = _YFINANCE_INFO_COOLDOWN_SECONDS
-    if not _YFINANCE_CRUMB_CIRCUIT.is_open(now):
+    if not _YFINANCE_CRUMB_CIRCUIT.is_open(now_mono):
         try:
             info, auth_blocked = _fetch_ticker_info_safely(ticker)
             if auth_blocked:
-                _YFINANCE_INFO_BLOCKED_UNTIL = _YFINANCE_CRUMB_CIRCUIT.trip(now)
+                _YFINANCE_INFO_BLOCKED_UNTIL = _YFINANCE_CRUMB_CIRCUIT.trip(now_mono)
             elif isinstance(info, dict):
-                candidate = info.get("regularMarketPrice") or info.get("currentPrice")
-                valid = finite_positive_price(candidate)
-                if valid is not None:
-                    return valid
+                price = finite_positive_price(
+                    info.get("regularMarketPrice") or info.get("currentPrice")
+                )
+                if price is not None:
+                    prev_close = finite_positive_price(
+                        info.get("regularMarketPreviousClose") or info.get("previousClose")
+                    )
+                    change = _finite_float_val(info.get("regularMarketChange"))
+                    if change is None and prev_close is not None:
+                        change = price - prev_close
+                    change_pct = _finite_float_val(info.get("regularMarketChangePercent"))
+                    if change_pct is None and prev_close is not None:
+                        change_pct = (price / prev_close - 1.0) * 100.0
+                    as_of: Optional[str] = None
+                    as_of_dt: Optional[datetime] = None
+                    raw_time = _finite_float_val(info.get("regularMarketTime"))
+                    if raw_time is not None and raw_time > 0:
+                        try:
+                            as_of_dt = datetime.fromtimestamp(raw_time, tz=timezone.utc)
+                            as_of = as_of_dt.isoformat()
+                        except (OSError, OverflowError, ValueError):
+                            as_of_dt = None
+                            as_of = None
+                    market_state = str(info.get("marketState") or "").upper()
+                    raw_delay = _finite_float_val(info.get("exchangeDataDelayedBy"))
+                    delay_minutes = int(raw_delay) if raw_delay is not None and raw_delay >= 0 else 15
+                    if as_of_dt is not None and (now_utc - as_of_dt).total_seconds() > 96 * 3600:
+                        quote_status = "STALE"
+                    elif market_state in {"CLOSED", "POSTPOST", "PREPRE"}:
+                        quote_status = "SETTLED"
+                    elif delay_minutes == 0 and market_state in {"REGULAR", "PRE", "POST"}:
+                        quote_status = "LIVE"
+                    else:
+                        quote_status = "DELAYED"
+                    return {
+                        "price": price,
+                        "previous_close": prev_close,
+                        "change": change,
+                        "change_pct": change_pct,
+                        "as_of": as_of,
+                        "source": "yfinance_info",
+                        "quote_status": quote_status,
+                        "delay_minutes": delay_minutes,
+                    }
         except Exception as exc:
             logger.debug("yfinance ticker.info failed: %s", exc)
 
@@ -158,23 +263,41 @@ def _extract_yfinance_live_price(ticker: object, symbol: Optional[str] = None) -
     try:
         fast_info = getattr(ticker, "fast_info", None)
         if fast_info is not None:
-            for key in ("last_price", "lastPrice", "regularMarketPrice", "previous_close"):
-                val = None
-                if isinstance(fast_info, dict):
-                    val = fast_info.get(key)
-                else:
-                    try:
-                        val = getattr(fast_info, key, None)
-                    except Exception:
-                        val = None
-                    if val is None and hasattr(fast_info, "get"):
-                        try:
-                            val = fast_info.get(key)
-                        except Exception:
-                            val = None
-                valid = finite_positive_price(val)
-                if valid is not None:
-                    return valid
+            intraday_price = _read_fast_info_key(
+                fast_info, ("last_price", "lastPrice", "regularMarketPrice")
+            )
+            prev_close = _read_fast_info_key(
+                fast_info, ("previous_close", "regularMarketPreviousClose", "chartPreviousClose")
+            )
+            if intraday_price is not None:
+                change = intraday_price - prev_close if prev_close is not None else None
+                change_pct = (
+                    (intraday_price / prev_close - 1.0) * 100.0
+                    if prev_close is not None
+                    else None
+                )
+                return {
+                    "price": intraday_price,
+                    "previous_close": prev_close,
+                    "change": change,
+                    "change_pct": change_pct,
+                    "as_of": None,
+                    "source": "yfinance_fast_info",
+                    "quote_status": "DELAYED",
+                    "delay_minutes": 15,
+                }
+            if prev_close is not None:
+                # Never label previous_close as LIVE or DELAYED.
+                return {
+                    "price": prev_close,
+                    "previous_close": None,
+                    "change": None,
+                    "change_pct": None,
+                    "as_of": None,
+                    "source": "yfinance_previous_close",
+                    "quote_status": "SETTLED",
+                    "delay_minutes": None,
+                }
     except Exception as exc:
         logger.debug("yfinance fast_info fallback failed: %s", exc)
 
@@ -184,66 +307,206 @@ def _extract_yfinance_live_price(ticker: object, symbol: Optional[str] = None) -
             hist = history_fn(period="5d")
             if isinstance(hist, pd.DataFrame) and not hist.empty and "Close" in hist.columns:
                 from app.price_utils import filter_weekday_index
+
                 hist_wd = filter_weekday_index(hist, symbol)
-                closes = pd.to_numeric(hist_wd["Close"], errors="coerce").dropna()
+                closes_raw = pd.to_numeric(hist_wd["Close"], errors="coerce")
+                valid_mask = closes_raw.notna() & np.isfinite(closes_raw) & (closes_raw > 0)
+                closes = closes_raw[valid_mask]
                 if not closes.empty:
-                    valid = finite_positive_price(float(closes.iloc[-1]))
-                    if valid is not None:
-                        return valid
+                    price = float(closes.iloc[-1])
+                    prev_close = float(closes.iloc[-2]) if len(closes) >= 2 else None
+                    change = price - prev_close if prev_close is not None else None
+                    change_pct = (
+                        (price / prev_close - 1.0) * 100.0
+                        if prev_close is not None
+                        else None
+                    )
+                    bar_ts = pd.Timestamp(closes.index[-1])
+                    bar_ts = (
+                        bar_ts.tz_localize(timezone.utc)
+                        if bar_ts.tzinfo is None
+                        else bar_ts.tz_convert(timezone.utc)
+                    )
+                    bar_date = exchange_local_date(bar_ts, symbol) or bar_ts.date()
+                    local_today = exchange_local_date(now_utc, symbol) or now_utc.date()
+                    age_days = (local_today - bar_date).days
+                    return {
+                        "price": price,
+                        "previous_close": prev_close,
+                        "change": change,
+                        "change_pct": change_pct,
+                        "as_of": bar_ts.isoformat(),
+                        "source": "yfinance_history",
+                        "quote_status": "STALE" if age_days >= 4 else "SETTLED",
+                        "delay_minutes": None,
+                    }
     except Exception as exc:
         logger.debug("yfinance history fallback failed: %s", exc)
 
     return None
 
 
-def get_current_price(session: Session, symbol: str) -> Optional[float]:
+def _extract_yfinance_live_price(ticker: object, symbol: Optional[str] = None) -> Optional[float]:
+    """Extract live price from yfinance Ticker, falling back to chart endpoints on 401/crumb errors."""
+    quote = _extract_yfinance_live_quote(ticker, symbol=symbol)
+    if quote is None:
+        return None
+    return finite_positive_price(quote.get("price"))
+
+
+def get_current_quote(session: Session, symbol: str) -> dict:
     """
-    Get the current price for the *exact* symbol requested.
+    Get a structured quote for the *exact* symbol requested with honest provenance.
 
-    CRITICAL — DO NOT cross-mix instruments here. Previously this function
-    silently swapped XCU/USD (spot copper, Twelve Data) in when called with
-    HG=F (COMEX copper futures), which created a hidden basis mismatch
-    against the DB-sourced baseline close. That mismatch surfaced as
-    unrealistic `current_price`/`baseline_price` deltas in the XGBoost
-    analysis card.
-
-    Policy:
-      * HG=F (or any futures ticker)  → yfinance → DB close fallback.
-      * XCU/USD                        → Twelve Data → DB close fallback.
-      * No implicit 1:1 mapping between the two.
+    Never cross-mixes HG=F futures and XCU/USD spot instruments, and never
+    labels a previous close or DB close fallback as LIVE.
     """
     import yfinance as yf
     from app.settings import get_settings
 
     settings = get_settings()
-    is_spot_xcuusd = symbol.upper() in {"XCU/USD", "XCUUSD", "XCU=X"}
+    now_utc = datetime.now(timezone.utc)
+    local_today = exchange_local_date(now_utc, symbol) or now_utc.date()
+    is_spot_xcuusd = symbol.upper() in SPOT_COPPER_SYMBOLS
+    unit = "USD/lb" if symbol.upper() == "HG=F" else None
+    quote: Optional[dict] = None
 
     # --- Spot copper path: Twelve Data ----------------------------------
     if is_spot_xcuusd:
-        twelve_price = _fetch_twelvedata_price("XCU/USD", settings)
-        if finite_positive_price(twelve_price) is not None:
+        twelve_price = finite_positive_price(_fetch_twelvedata_price("XCU/USD", settings))
+        if twelve_price is not None:
             logger.info(f"Using Twelve Data price for {symbol}: ${twelve_price:.4f}")
-            return finite_positive_price(twelve_price)
+            quote = {
+                "price": twelve_price,
+                "previous_close": None,
+                "change": None,
+                "change_pct": None,
+                "as_of": now_utc.isoformat(),
+                "source": "twelvedata",
+                "quote_status": "LIVE",
+                "delay_minutes": 0,
+            }
 
     # --- Futures / everything else: yfinance first ----------------------
-    if not is_spot_xcuusd:
+    if quote is None and not is_spot_xcuusd:
         try:
             ticker = yf.Ticker(symbol)
-            live_price = _extract_yfinance_live_price(ticker, symbol=symbol)
-
-            if finite_positive_price(live_price) is not None:
-                logger.info(f"Using yfinance price for {symbol}: ${live_price:.4f}")
-                return finite_positive_price(live_price)
+            live_quote = _extract_yfinance_live_quote(ticker, symbol=symbol)
+            if live_quote is not None and finite_positive_price(live_quote.get("price")) is not None:
+                logger.info(
+                    "Using yfinance quote for %s: $%.4f (%s/%s)",
+                    symbol,
+                    float(live_quote["price"]),
+                    live_quote.get("source"),
+                    live_quote.get("quote_status"),
+                )
+                quote = live_quote
         except Exception as e:
             logger.debug(f"yfinance price fetch failed for {symbol}: {e}")
 
-    # --- Final fallback: DB close for the EXACT symbol ------------------
-    latest = latest_finite_price_bar(session, symbol)
-    if latest:
-        logger.info(f"Using DB price for {symbol}: ${latest.close:.4f}")
-        return finite_positive_price(latest.close)
+    # Enrich missing previous_close from distinct prior DB weekday bar without self-subtraction.
+    if quote is not None and quote.get("price") is not None and quote.get("previous_close") is None:
+        bars = _latest_two_weekday_price_bars(session, symbol)
+        price = float(quote["price"])
+        prior_close: Optional[float] = None
+        if quote.get("source") == "yfinance_previous_close":
+            if len(bars) >= 2 and abs(bars[0][1] - price) / price < 1e-4:
+                prior_close = bars[1][1]
+            elif bars and bars[0][0] < local_today and abs(bars[0][1] - price) / price >= 1e-4:
+                prior_close = bars[0][1]
+        else:
+            as_of_raw = quote.get("as_of")
+            quote_date = local_today
+            has_as_of = False
+            if isinstance(as_of_raw, str) and len(as_of_raw) >= 10:
+                try:
+                    parsed_as_of = datetime.fromisoformat(as_of_raw.replace("Z", "+00:00"))
+                    quote_date = exchange_local_date(parsed_as_of, symbol) or parsed_as_of.date()
+                    has_as_of = True
+                except ValueError:
+                    quote_date = local_today
+            for bar_date, bar_close in bars:
+                if bar_date >= quote_date:
+                    continue
+                # Undated fast_info on weekends/pre-open can return Friday's close as last_price;
+                # skip bars matching price within 1e-4 so we never subtract a close from itself.
+                if not has_as_of and abs(bar_close - price) / price < 1e-4:
+                    continue
+                prior_close = bar_close
+                break
+        if prior_close is not None:
+            quote["previous_close"] = prior_close
+            if quote.get("change") is None:
+                quote["change"] = price - prior_close
+            if quote.get("change_pct") is None:
+                quote["change_pct"] = (price / prior_close - 1.0) * 100.0
 
-    return None
+    # --- Final fallback: DB close for the EXACT symbol ------------------
+    if quote is None:
+        bars = _latest_two_weekday_price_bars(session, symbol)
+        if bars:
+            latest_date, latest_close = bars[0]
+            prev_close = bars[1][1] if len(bars) >= 2 else None
+            age_days = (local_today - latest_date).days
+            logger.info(f"Using DB price for {symbol}: ${latest_close:.4f} (as_of={latest_date})")
+            quote = {
+                "price": latest_close,
+                "previous_close": prev_close,
+                "change": (latest_close - prev_close) if prev_close is not None else None,
+                "change_pct": ((latest_close / prev_close - 1.0) * 100.0) if prev_close is not None else None,
+                "as_of": latest_date.isoformat(),
+                "source": "db_close",
+                "quote_status": "STALE" if age_days >= 4 else "SETTLED",
+                "delay_minutes": None,
+            }
+        else:
+            latest = latest_finite_price_bar(session, symbol)
+            if latest is not None:
+                latest_close = finite_positive_price(latest.close)
+                if latest_close is not None:
+                    local_day = exchange_local_date(latest.date, symbol) if getattr(latest, "date", None) else None
+                    age_days = (local_today - local_day).days if local_day is not None else 0
+                    logger.info(f"Using DB price for {symbol}: ${latest_close:.4f}")
+                    quote = {
+                        "price": latest_close,
+                        "previous_close": None,
+                        "change": None,
+                        "change_pct": None,
+                        "as_of": local_day.isoformat() if local_day is not None else None,
+                        "source": "db_close",
+                        "quote_status": "STALE" if age_days >= 4 else "SETTLED",
+                        "delay_minutes": None,
+                    }
+
+    if quote is None:
+        return {
+            "symbol": symbol,
+            "price": None,
+            "previous_close": None,
+            "change": None,
+            "change_pct": None,
+            "as_of": None,
+            "source": "unavailable",
+            "quote_status": "UNAVAILABLE",
+            "delay_minutes": None,
+            "unit": unit,
+        }
+
+    return {
+        "symbol": symbol,
+        **quote,
+        "unit": unit,
+    }
+
+
+def get_current_price(session: Session, symbol: str) -> Optional[float]:
+    """
+    Get the current price for the *exact* symbol requested.
+
+    Delegates to ``get_current_quote`` so provenance and fallback rules share
+    a single source of truth.
+    """
+    return finite_positive_price(get_current_quote(session, symbol).get("price"))
 
 
 def _fetch_twelvedata_price(td_symbol: str, settings) -> Optional[float]:

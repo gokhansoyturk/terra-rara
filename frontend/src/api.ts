@@ -180,6 +180,14 @@ export default api;
 export interface LivePriceResponse {
   symbol: string;
   price: number | null;
+  previous_close?: number | null;
+  change?: number | null;
+  change_pct?: number | null;
+  as_of?: string | null;
+  source?: string | null;
+  quote_status?: 'LIVE' | 'DELAYED' | 'SETTLED' | 'STALE' | 'UNAVAILABLE' | string | null;
+  delay_minutes?: number | null;
+  unit?: string | null;
   error: string | null;
 }
 

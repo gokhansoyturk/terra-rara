@@ -81,8 +81,6 @@ FXA,macro_currency,commodity_fx
 FXC,macro_currency,commodity_fx
 AUDUSD=X,macro_currency,commodity_fx
 CLP=X,macro_currency,commodity_fx
-EWZ,macro_currency,commodity_fx
-EWW,macro_currency,commodity_fx
 
 # EM Currencies/Proxies
 CEW,macro_em,macro_em
@@ -120,6 +118,7 @@ PL=F,commodity_precious,commodity_precious
 PA=F,commodity_precious,commodity_precious
 
 # Base Metals
+HG=F,commodity_base,commodity_base
 ALI=F,commodity_base,commodity_base
 ZN=F,commodity_base,commodity_base
 # NI=F and PB=F were removed: Yahoo does not expose these futures symbols.

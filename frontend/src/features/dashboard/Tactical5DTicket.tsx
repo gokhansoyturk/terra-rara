@@ -58,7 +58,6 @@ export interface Tactical5DTicketProps {
   tftDegraded: boolean;
   tftDegradedMessage: string;
   tftSignalDir: 'BULLISH' | 'BEARISH' | 'NEUTRAL' | null;
-  tftSignalLabel: string;
   tftBiasHeadline: string;
   tftReturn: number | null;
   tftWeeklyQ10: number | null;
@@ -72,7 +71,6 @@ export interface Tactical5DTicketProps {
   tftAnomaly: boolean | undefined;
   coneSkewRatio: number | null;
   coneSkewBadge: string | null;
-  tftRiskPips: number;
   qMedianMarkerPct: number;
   qZeroMarkerPct: number | null;
   volStress: VolatilityStressBlock | null;

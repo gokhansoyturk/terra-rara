@@ -16,6 +16,7 @@ interface Props {
   meta: HeatmapMeta;
   hasSnapshot: boolean;
   sessionInfo?: MarketSessionInfo;
+  futuresOpen?: boolean;
 }
 
 const HeatmapFilters = memo(function HeatmapFilters({
@@ -29,6 +30,7 @@ const HeatmapFilters = memo(function HeatmapFilters({
   meta,
   hasSnapshot,
   sessionInfo,
+  futuresOpen = false,
 }: Props) {
   const { readyLocale, t, fmt } = usePreferences();
   const [countdown, setCountdown] = useState(0);
@@ -99,7 +101,15 @@ const HeatmapFilters = memo(function HeatmapFilters({
       <span className={`cm-heatmap-snapshot-dot is-${snapshotState}`} aria-hidden="true"/>
       <div><strong>{status}</strong><span>{meta.next_refresh_at ? `${t('heatmap.nextCheck')} ${format(countdown)}` : t('heatmap.timingUnavailable')}</span></div>
       {meta.source_delay_minutes > 0 && <small>{t('heatmap.delayed')} {t('heatmap.minUnit', { n: meta.source_delay_minutes })}</small>}
-      {sessionInfo && <small data-hm-session={sessionInfo.session}>{t(`heatmap.session.${sessionInfo.session}`)}</small>}
+      {sessionInfo && (
+        <small data-hm-session={sessionInfo.session}>
+          {sessionInfo.session === 'closed' && futuresOpen
+            ? t('heatmap.session.usClosedFuturesOpen')
+            : (sessionInfo.session === 'pre' || sessionInfo.session === 'after') && futuresOpen
+              ? t('heatmap.session.usExtendedFuturesOpen')
+              : t(`heatmap.session.${sessionInfo.session}`)}
+        </small>
+      )}
     </div>
   </div>;
 });

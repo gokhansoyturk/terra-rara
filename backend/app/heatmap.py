@@ -48,6 +48,7 @@ HEATMAP_GROUP_MAP: dict[str, tuple[str, str]] = {
     "miner_mid": ("Copper Miners", "Mid-Cap"),
     "miner_junior": ("Copper Miners", "Junior / Exploration"),
     "miner_diversified": ("Copper Miners", "Diversified"),
+    "miner_gold": ("Precious Metals", "Gold Miners"),
     "etf_copper": ("Copper & Metals ETFs", "Copper ETFs"),
     "etf_metals": ("Copper & Metals ETFs", "Metals ETFs"),
     "etf_miners": ("Copper & Metals ETFs", "Miner ETFs"),
@@ -97,6 +98,7 @@ HEATMAP_GROUP_MAP: dict[str, tuple[str, str]] = {
     "em_canada": ("EM & China", "Commodity EM"),
     "em_southafrica": ("EM & China", "Commodity EM"),
     "em_australia": ("EM & China", "Commodity EM"),
+    "em_asia": ("EM & China", "Commodity EM"),
     "europe_broad": ("Europe", "Broad Europe"),
     "europe_eurozone": ("Europe", "Eurozone"),
     "europe_germany": ("Europe", "Germany"),
@@ -204,6 +206,40 @@ def _equity_metadata_label(value: object, placeholder: str) -> Optional[str]:
     return None if not label or label.casefold() == placeholder.casefold() else label
 
 
+_YIELD_TICKERS = frozenset({"^TNX", "^TYX", "^FVX", "^IRX"})
+_SUFFIX_CURRENCY_MAP: dict[str, str] = {
+    ".L": "GBp",
+    ".TO": "CAD",
+    ".HK": "HKD",
+    ".AX": "AUD",
+    ".WA": "PLN",
+    ".ST": "SEK",
+}
+
+
+def _infer_currency_and_unit(
+    symbol: str,
+    category: str = "",
+    instrument_type: str = "",
+    info: Optional[dict] = None,
+) -> tuple[Optional[str], str]:
+    """Classify quote currency and display unit without blindly assuming USD."""
+    sym = str(symbol or "").strip().upper()
+    if sym in _YIELD_TICKERS or (category == "rates_proxy" and sym.startswith("^")):
+        return None, "yield_pct"
+    if sym == "DX-Y.NYB" or sym.startswith("^"):
+        return None, "index_pts"
+    if sym.endswith("=X") or str(instrument_type or "").lower() == "currency":
+        return None, "fx_rate"
+    info_ccy = str((info or {}).get("currency") or "").strip()
+    if info_ccy and info_ccy.lower() not in {"none", "nan", "n/a"}:
+        return info_ccy, "currency"
+    for suffix, ccy in _SUFFIX_CURRENCY_MAP.items():
+        if sym.endswith(suffix):
+            return ccy, "currency"
+    return "USD", "currency"
+
+
 def _instrument_type(info: dict, category: str, ticker: str) -> str:
     quote_type = str(info.get("quoteType") or "").upper()
     supported = {"EQUITY", "ETF", "MUTUALFUND", "FUTURE", "CRYPTOCURRENCY", "CURRENCY"}
@@ -253,6 +289,16 @@ def _build_hierarchy(symbols: Iterable[dict], *, view: str = "themes") -> dict:
             item["instrumentType"] = _instrument_type(
                 {}, str(item.get("category") or ""), str(item.get("name") or "")
             )
+        if not item.get("quoteUnit") or "currency" not in item:
+            inferred_ccy, inferred_unit = _infer_currency_and_unit(
+                str(item.get("name") or ""),
+                str(item.get("category") or ""),
+                str(item.get("instrumentType") or ""),
+                {"currency": item.get("currency")} if item.get("currency") else None,
+            )
+            item.setdefault("quoteUnit", inferred_unit)
+            if "currency" not in item:
+                item["currency"] = inferred_ccy
         if (
             not item.get("logoTicker")
             and str(item.get("instrumentType") or "").lower() in {"equity", "etf", "mutualfund"}
@@ -389,12 +435,25 @@ def _history_quotes(frame: pd.DataFrame, symbols: list[str]) -> dict[str, dict]:
             continue
         series = filter_weekday_index(series, symbol)
         try:
-            finite = series.dropna()
-            values = [float(value) for value in finite.tail(2).tolist() if math.isfinite(float(value))]
+            finite = pd.to_numeric(series, errors="coerce").dropna()
+            finite = finite[finite.map(lambda v: math.isfinite(float(v)) and float(v) > 0)]
+            values = [float(value) for value in finite.tail(2).tolist()]
             if not values or values[-1] <= 0:
                 continue
             previous = values[-2] if len(values) >= 2 else None
-            change = ((values[-1] / previous) - 1.0) * 100.0 if previous and previous > 0 else 0.0
+            change = ((values[-1] / previous) - 1.0) * 100.0 if previous and previous > 0 else None
+            daily_vol_pct: Optional[float] = None
+            rets = finite.pct_change().dropna() * 100.0
+            rets = rets[rets.map(lambda v: math.isfinite(float(v)))]
+            if len(rets) >= 10:
+                raw_vol = float(rets.tail(60).std(ddof=1))
+                if math.isfinite(raw_vol):
+                    daily_vol_pct = round(max(0.15, min(10.0, raw_vol)), 3)
+            change_3m_pct: Optional[float] = None
+            if len(finite) >= 2 and float(finite.iloc[0]) > 0:
+                raw_3m = ((float(finite.iloc[-1]) / float(finite.iloc[0])) - 1.0) * 100.0
+                if math.isfinite(raw_3m):
+                    change_3m_pct = round(raw_3m, 2)
             as_of = None
             if len(finite.index):
                 timestamp = pd.Timestamp(finite.index[-1])
@@ -403,6 +462,8 @@ def _history_quotes(frame: pd.DataFrame, symbols: list[str]) -> dict[str, dict]:
             output[symbol] = {
                 "price": values[-1],
                 "changePercent": change,
+                "dailyVolPct": daily_vol_pct,
+                "change3mPct": change_3m_pct,
                 "asOf": as_of,
             }
         except (TypeError, ValueError, ZeroDivisionError, OSError):
@@ -757,10 +818,23 @@ def refresh_market_heatmap() -> None:
                         weight, weight_label = _derive_weight(info, price)
                         if weight_label == "Equal Weight":
                             previous_weight = _finite_float(previous.get("weight"))
-                            if previous_weight is not None and previous_weight > 0:
+                            previous_weight_label = str(previous.get("weightLabel") or "")
+                            if (
+                                previous_weight is not None
+                                and previous_weight > 0
+                                and previous_weight_label not in {"Equal Weight", "Benchmark Weight"}
+                            ):
                                 weight = previous_weight
-                                weight_label = str(previous.get("weightLabel") or "Previous Snapshot")
+                                weight_label = previous_weight_label or "Previous Snapshot"
                         instrument_type = _instrument_type(info, category, symbol)
+                        currency, quote_unit = _infer_currency_and_unit(
+                            symbol,
+                            category,
+                            instrument_type,
+                            info or ({"currency": previous.get("currency")} if previous.get("currency") else None),
+                        )
+                        daily_vol_pct = _finite_float(history_quote.get("dailyVolPct"), previous.get("dailyVolPct"))
+                        change_3m_pct = _finite_float(history_quote.get("change3mPct"), previous.get("change3mPct"))
                         sector = (
                             _equity_metadata_label(info.get("sector"), "Other Equities")
                             or _equity_metadata_label(previous.get("sector"), "Other Equities")
@@ -792,6 +866,10 @@ def refresh_market_heatmap() -> None:
                             "group": group, "subgroup": subgroup,
                             "category": category, "sourceTag": row.get("source_tag", ""),
                             "instrumentType": instrument_type,
+                            "currency": currency,
+                            "quoteUnit": quote_unit,
+                            "dailyVolPct": daily_vol_pct,
+                            "change3mPct": change_3m_pct,
                             "sector": sector if instrument_type == "equity" else None,
                             "industry": industry if instrument_type == "equity" else None,
                             "exchange": info.get("exchange") or info.get("fullExchangeName") or previous.get("exchange"),
@@ -803,6 +881,19 @@ def refresh_market_heatmap() -> None:
                     except Exception as symbol_error:
                         logger.debug("Heatmap quote failed for %s: %s", symbol, symbol_error)
                 stage_ms["quotes"] = (time.perf_counter() - stage_start) * 1000
+                synthetic_weight_labels = {"Equal Weight", "Benchmark Weight"}
+                weighted_vals = sorted(
+                    item["weight"]
+                    for item in all_data
+                    if item.get("weightLabel") not in synthetic_weight_labels and item.get("weight", 0) > 1.0
+                )
+                if len(weighted_vals) >= 5:
+                    median_w = weighted_vals[len(weighted_vals) // 2]
+                    benchmark_w = round(max(1.0, 0.25 * median_w), 2)
+                    for item in all_data:
+                        if item.get("weightLabel") in synthetic_weight_labels:
+                            item["weight"] = benchmark_w
+                            item["weightLabel"] = "Benchmark Weight"
                 if not _coverage_is_healthy(len(all_data), len(symbols), previous_count):
                     if history_rate_limited:
                         raise HeatmapProviderRateLimitError(

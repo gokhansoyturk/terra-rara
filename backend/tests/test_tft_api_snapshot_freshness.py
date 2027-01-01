@@ -29,11 +29,9 @@ def tft_api_session_factory(monkeypatch):
         table.create(bind=engine)
     Session = sessionmaker(bind=engine)
     monkeypatch.setattr(main, "SessionLocal", Session)
-    main._tft_cache.clear()
     try:
         yield Session
     finally:
-        main._tft_cache.clear()
         engine.dispose()
 
 

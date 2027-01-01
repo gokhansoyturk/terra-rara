@@ -1781,13 +1781,6 @@ def generate_tft_analysis(
         t1_impulse = "NEUTRAL"
 
     vol = prediction.get("volatility_estimate", 0)
-    if vol > 0.02:
-        risk_level = "HIGH"
-    elif vol > 0.01:
-        risk_level = "MEDIUM"
-    else:
-        risk_level = "LOW"
-
     import math
     def _sanitize_floats(obj: Any) -> Any:
         if isinstance(obj, float):
@@ -1818,6 +1811,28 @@ def generate_tft_analysis(
         if width_5d is not None and width_5d > 0.0
         else 0.0
     )
+
+    volatility_stress = prediction.get("volatility_stress")
+    # Derive risk_level 5D-first (HAR-GJR stress regime -> 5D cone width -> legacy T+1 fallback).
+    stress_regime_map = {"HIGH_STRESS": "HIGH", "ELEVATED": "MEDIUM", "CALM": "LOW"}
+    mapped_stress_risk = (
+        stress_regime_map.get(str(volatility_stress.get("regime") or "").upper())
+        if isinstance(volatility_stress, dict) and volatility_stress.get("enabled")
+        else None
+    )
+    if mapped_stress_risk is not None:
+        risk_level = mapped_stress_risk
+    elif width_5d is not None and width_5d > 0.0:
+        # Student-t(df=5.5) 80% interval full-width factor ~2.912*scale.
+        sigma_5d = width_5d / 2.912
+        risk_level = "HIGH" if sigma_5d > 0.045 else "MEDIUM" if sigma_5d > 0.025 else "LOW"
+    elif vol > 0.02:
+        risk_level = "HIGH"
+    elif vol > 0.01:
+        risk_level = "MEDIUM"
+    else:
+        risk_level = "LOW"
+
     if not is_forecast_healthy:
         weekly_regime = "degraded"
     elif direction == "BULLISH" and snr_5d >= 0.35:
@@ -1833,7 +1848,6 @@ def generate_tft_analysis(
     else:
         weekly_regime = "neutral_range"
 
-    volatility_stress = prediction.get("volatility_stress")
     tactical_5d = prediction.get("tactical_5d")
     model_diagnostics = prediction.get("model_diagnostics")
     corridor_t_df = prediction.get("prior_student_t_df")

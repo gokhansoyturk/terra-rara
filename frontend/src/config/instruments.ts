@@ -7,6 +7,7 @@ export const COPPER_INSTRUMENT = {
   tradingViewTicker: 'HG1!',
   tradingViewLabel: 'COMEX HG1!',
   yahooStreamSymbol: 'HG=F',
+  unit: 'USD/lb',
   quoteDelayLabel: 'Delayed futures quote',
 } as const;
 

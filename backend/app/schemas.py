@@ -67,6 +67,10 @@ class Tactical5DScenarioBlock(BaseModel):
     risk_reward_ratio: Optional[float] = None
     skew_tilt: Optional[float] = None
     barrier_kappa: Optional[float] = None
+    z_dir: Optional[float] = None
+    z_phys: Optional[float] = None
+    z_signal: Optional[float] = None
+    pillar_alignment: Optional[str] = None
 
 
 class DirectionalCorridorBlock(BaseModel):
@@ -113,6 +117,7 @@ class WeeklyForecastBlock(BaseModel):
     volatility_stress: Optional[VolatilityStressBlock] = None
     tactical_5d: Optional[Tactical5DScenarioBlock] = None
     directional_corridor: Optional[DirectionalCorridorBlock] = None
+    model_diagnostics: Optional[Dict[str, Any]] = None
 
 
 class AnalysisReport(BaseModel):
@@ -194,6 +199,24 @@ class AnalysisReport(BaseModel):
             }
         }
     )
+
+
+class LivePriceResponse(BaseModel):
+    """Canonical spot/futures quote contract with honest source and delay semantics."""
+    symbol: str
+    price: Optional[float] = None
+    previous_close: Optional[float] = None
+    change: Optional[float] = None
+    change_pct: Optional[float] = None
+    as_of: Optional[str] = None
+    source: Optional[str] = None
+    quote_status: Optional[str] = Field(
+        None,
+        description="LIVE | DELAYED | SETTLED | STALE | UNAVAILABLE",
+    )
+    delay_minutes: Optional[int] = None
+    unit: Optional[str] = None
+    error: Optional[str] = None
 
 
 class HistoryDataPoint(BaseModel):
@@ -505,6 +528,7 @@ class CatalystCluster(BaseModel):
     article_count_72h: int = Field(..., ge=0)
     article_count_24h: int = Field(..., ge=0)
     distinct_sources: int = Field(..., ge=0)
+    distinct_sources_24h: Optional[int] = Field(None, ge=0)
     avg_impact: float
     max_abs_impact: float
     avg_relevance: float

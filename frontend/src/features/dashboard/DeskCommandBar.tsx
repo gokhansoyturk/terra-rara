@@ -1,7 +1,9 @@
 import { memo, useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import clsx from 'clsx';
 import { Palette, RefreshCw, Search } from 'lucide-react';
+import { COPPER_INSTRUMENT } from '../../config/instruments';
 import { THEME_OPTIONS, usePreferences } from '../../contexts/PreferencesContext';
+import type { QuoteBeaconStatus } from '../../utils/quote';
 import { MetalsTickerStrip } from './MetalsTickerStrip';
 import type { DeskTabKey } from './deskCommands';
 import type { TranslationKey } from '../../i18n/translations';
@@ -11,8 +13,6 @@ export interface DeskQuoteComparison {
   percent: number;
   tone: 'positive' | 'negative' | 'neutral' | string;
 }
-
-export type OverviewStreamLens = 'all' | 'forecast' | 'long-term' | 'xai' | 'news' | 'map';
 
 export const DESK_TABS: ReadonlyArray<{ value: DeskTabKey; labelKey: TranslationKey }> = [
   { value: 'desk', labelKey: 'tab.desk' },
@@ -27,6 +27,9 @@ export interface DeskCommandBarProps {
   latestHistoryPrice: number | null;
   livePrice: number | null;
   quoteChange: DeskQuoteComparison | null;
+  quoteStatus?: QuoteBeaconStatus;
+  quoteAsOf?: string | null;
+  unitLabel?: string;
   stressValue: string;
   stressBadge: string;
   stressTooltip?: string;
@@ -45,6 +48,9 @@ export const DeskCommandBar = memo(function DeskCommandBar({
   latestHistoryPrice,
   livePrice,
   quoteChange,
+  quoteStatus,
+  quoteAsOf,
+  unitLabel,
   stressValue,
   stressBadge,
   stressTooltip,
@@ -62,7 +68,27 @@ export const DeskCommandBar = memo(function DeskCommandBar({
   const [themeOpen, setThemeOpen] = useState(false);
   const themeMenuRef = useRef<HTMLDivElement>(null);
 
-  const statusLabel = livePrice != null ? t('header.live') : latestHistoryPrice != null ? t('header.settled') : t('header.pending');
+  const effectiveStatus: QuoteBeaconStatus =
+    quoteStatus ?? (livePrice != null ? 'DELAYED' : latestHistoryPrice != null ? 'SETTLED' : 'PENDING');
+  const statusLabel =
+    effectiveStatus === 'LIVE'
+      ? t('header.live')
+      : effectiveStatus === 'DELAYED'
+        ? t('header.delayed')
+        : effectiveStatus === 'SETTLED'
+          ? t('header.settled')
+          : effectiveStatus === 'STALE'
+            ? t('header.stale')
+            : t('header.pending');
+  const baseStatusTitle =
+    effectiveStatus === 'LIVE'
+      ? t('header.liveQuoteTitle')
+      : effectiveStatus === 'DELAYED'
+        ? t('header.delayedQuoteTitle')
+        : effectiveStatus === 'STALE'
+          ? t('header.staleQuoteTitle')
+          : t('header.settledCloseTitle');
+  const statusTitle = quoteAsOf ? `${baseStatusTitle} (${quoteAsOf})` : baseStatusTitle;
 
   useEffect(() => {
     if (!themeOpen) return;
@@ -108,7 +134,7 @@ export const DeskCommandBar = memo(function DeskCommandBar({
         <div className="cm-entity-identity">
           <div className="cm-entity-title-group">
             <h1 className="cm-entity-title cm-display-serif">{t('header.entityTitle')}</h1>
-            <span className="cm-entity-ticker">{symbol} · USD/lb</span>
+            <span className="cm-entity-ticker">{symbol} · {unitLabel ?? COPPER_INSTRUMENT.unit}</span>
           </div>
 
           <div className="cm-entity-spot cm-tabular" aria-label={t('header.spotQuoteAria')}>
@@ -135,9 +161,10 @@ export const DeskCommandBar = memo(function DeskCommandBar({
             <span
               className={clsx(
                 'cm-entity-beacon',
-                livePrice != null ? 'is-live' : 'is-settled',
+                effectiveStatus === 'LIVE' ? 'is-live' : 'is-settled',
+                effectiveStatus === 'STALE' && 'cm-tone-bad',
               )}
-              title={livePrice != null ? t('header.liveQuoteTitle') : t('header.settledCloseTitle')}
+              title={statusTitle}
             >
               <i aria-hidden="true" />
               {statusLabel}
@@ -269,7 +296,7 @@ export const DeskCommandBar = memo(function DeskCommandBar({
         </div>
 
         {referenceDate && (
-          <span className="cm-entity-refdate">{t('header.refPrefix')} {referenceDate} UTC</span>
+          <span className="cm-entity-refdate">{t('header.modelRefPrefix')} {referenceDate} UTC</span>
         )}
       </div>
     </header>

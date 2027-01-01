@@ -222,14 +222,15 @@ export function preparePriceChart(
 
   const rows: PriceChartRow[] = recent.map(point => ({ date: point.date, price: point.price }));
   if (hasForecast && last) {
+    const bridgeAnchor = finite(refPrice) && refPrice > 0 ? refPrice : last.price;
     Object.assign(rows[rows.length - 1], {
-      priceMedian: last.price,
-      priceQ10: last.price,
-      priceQ90: last.price,
-      priceQ25: last.price,
-      priceQ75: last.price,
-      priceConvictionRange: [last.price, last.price] as [number, number],
-      directionalCorridorRange: [last.price, last.price] as [number, number],
+      priceMedian: bridgeAnchor,
+      priceQ10: bridgeAnchor,
+      priceQ90: bridgeAnchor,
+      priceQ25: bridgeAnchor,
+      priceQ75: bridgeAnchor,
+      priceConvictionRange: [bridgeAnchor, bridgeAnchor] as [number, number],
+      directionalCorridorRange: [bridgeAnchor, bridgeAnchor] as [number, number],
     });
     rows.push(...forecastRows.map((row, index) => {
       const src = sourceByDate.get(row.date);

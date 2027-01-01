@@ -9,6 +9,7 @@ Endpoints:
 
 import logging
 import json
+import math
 import asyncio
 import time
 from collections import defaultdict
@@ -161,16 +162,22 @@ def _load_cached_xgb_importance(session, symbol: str) -> list[dict]:
 @app.get(
     "/api/analysis",
     response_model=AnalysisReport,
+    deprecated=True,
     responses={
-        200: {"description": "Analysis report (may include quality_state for degraded modes)"},
+        200: {"description": "Legacy T+1 diagnostic snapshot (isolated from primary 5D/Cuprum/Commentary paths)"},
         404: {"model": ErrorResponse, "description": "No snapshot available"},
     },
-    summary="Get current analysis report (snapshot-only)",
-    description="Returns the latest cached analysis snapshot. No live computation - all heavy work is done by the worker."
+    summary="Get legacy T+1 XGBoost analysis report (deprecated, snapshot-only)",
+    description=(
+        "Legacy read-only T+1 diagnostic contract isolated from primary 5D TFT, "
+        "Cuprum, and Commentary paths. Returns the latest cached snapshot with no live computation."
+    )
 )
 def get_analysis(
+    response: Response,
     symbol: str = Query(default=TARGET_SYMBOL, description="Trading symbol")
 ):
+    response.headers["X-CopperMind-Legacy-Contract"] = "t+1-diagnostic"
     """
     Get current analysis report.
     
@@ -643,62 +650,108 @@ _MARKET_PRICES_FAILURE_TTL_S = 5.0
 _market_prices_refresh_lock = asyncio.Lock()
 
 
+_MARKET_TICKER_SYMBOLS = (
+    "GC=F",
+    "SI=F",
+    "PL=F",
+    "PA=F",
+    "ALI=F",
+    "CL=F",
+    "BZ=F",
+    "NG=F",
+    "DX-Y.NYB",
+    "FCX",
+    "SCCO",
+    "COPX",
+)
+
+
 def _fetch_market_prices() -> tuple[dict, bool]:
-    """Fetch one market-price snapshot; the boolean is true only if complete."""
+    """Fetch one market-price snapshot covering dashboard + all 12 ticker symbols."""
     try:
+        import math
         import yfinance as yf
 
         settings = get_settings()
-        symbols = settings.symbols_list
+        symbols = list(dict.fromkeys([*settings.symbols_list, *_MARKET_TICKER_SYMBOLS]))
         tickers = yf.Tickers(' '.join(symbols))
         result = {}
-        had_errors = False
+        resolved_count = 0
 
         from app.heatmap import _download_history_batch, _fetch_ticker_info_safely, _history_quotes
         info_circuit_broken = False
+        history_loaded = False
         history_quotes: dict = {}
-        # Fetch all tickers at once for efficiency.
+
+        def _ensure_history_quotes() -> None:
+            nonlocal history_loaded, history_quotes
+            if history_loaded:
+                return
+            history_loaded = True
+            try:
+                history_df, _ = _download_history_batch(yf, symbols)
+                history_quotes = _history_quotes(history_df, symbols)
+            except Exception as hist_exc:
+                logger.debug("Market prices history batch fallback failed: %s", hist_exc)
+
         for symbol in symbols:
             try:
                 ticker = tickers.tickers.get(symbol)
-                if not ticker:
-                    had_errors = True
-                    result[symbol] = {"price": None, "change": None}
-                    continue
-
                 info = {}
-                if not info_circuit_broken:
+                if ticker and not info_circuit_broken:
                     info, auth_blocked = _fetch_ticker_info_safely(ticker)
                     if auth_blocked:
                         info_circuit_broken = True
-                current_price = info.get('regularMarketPrice') or info.get('currentPrice')
-                change_pct = info.get('regularMarketChangePercent')
-                if current_price is None:
-                    if not history_quotes:
-                        try:
-                            history_df, _ = _download_history_batch(yf, symbols)
-                            history_quotes = _history_quotes(history_df, symbols)
-                        except Exception as hist_exc:
-                            logger.debug("Market prices history batch fallback failed: %s", hist_exc)
+
+                raw_price = info.get('regularMarketPrice') or info.get('currentPrice')
+                current_price = float(raw_price) if raw_price is not None and not isinstance(raw_price, bool) else None
+                if current_price is not None and (not math.isfinite(current_price) or current_price <= 0):
+                    current_price = None
+
+                raw_change = info.get('regularMarketChangePercent')
+                change_pct = float(raw_change) if raw_change is not None and not isinstance(raw_change, bool) else None
+                if change_pct is not None and not math.isfinite(change_pct):
+                    change_pct = None
+
+                quote_date: Optional[str] = None
+                raw_time = info.get('regularMarketTime')
+                if raw_time is not None and not isinstance(raw_time, bool):
+                    try:
+                        ts = float(raw_time)
+                        if math.isfinite(ts) and ts > 0:
+                            quote_date = datetime.fromtimestamp(ts, tz=timezone.utc).isoformat()
+                    except (TypeError, ValueError, OSError, OverflowError):
+                        quote_date = None
+
+                if current_price is None or change_pct is None or quote_date is None:
+                    _ensure_history_quotes()
                     hist_q = history_quotes.get(symbol, {})
-                    current_price = hist_q.get("price")
+                    if current_price is None:
+                        hist_price = hist_q.get("price")
+                        if hist_price is not None and math.isfinite(float(hist_price)) and float(hist_price) > 0:
+                            current_price = float(hist_price)
                     if change_pct is None:
-                        change_pct = hist_q.get("changePercent")
+                        hist_change = hist_q.get("changePercent")
+                        if hist_change is not None and math.isfinite(float(hist_change)):
+                            change_pct = float(hist_change)
+                    if quote_date is None:
+                        quote_date = hist_q.get("asOf")
 
                 if current_price is not None:
+                    resolved_count += 1
                     result[symbol] = {
                         "price": round(current_price, 4),
-                        "change": round(change_pct, 2) if change_pct is not None else 0,
+                        "change": round(change_pct, 2) if change_pct is not None else None,
+                        "date": quote_date,
                     }
                 else:
-                    had_errors = True
-                    result[symbol] = {"price": None, "change": None}
+                    result[symbol] = {"price": None, "change": None, "date": None}
             except Exception as exc:
                 logger.debug("Error fetching %s: %s", symbol, exc)
-                had_errors = True
-                result[symbol] = {"price": None, "change": None}
+                result[symbol] = {"price": None, "change": None, "date": None}
 
-        return {"symbols": result}, not had_errors
+        succeeded = resolved_count >= max(1, len(symbols) // 2)
+        return {"symbols": result}, succeeded
     except Exception as exc:
         logger.error("Error fetching market prices: %s", exc)
         return {"error": str(exc), "symbols": {}}, False
@@ -1003,15 +1056,42 @@ def get_market_heatmap_context(
 # Live Price Endpoint (yfinance canonical HG=F with short TTL cache)
 # =============================================================================
 
-_LIVE_PRICE_CACHE: dict[str, tuple[float, Optional[float]]] = {}
+_LIVE_PRICE_CACHE: dict[str, tuple[float, dict]] = {}
 _LIVE_PRICE_CACHE_TTL_S = 5.0
+
+
+def _format_live_price_response(symbol: str, quote: dict) -> dict:
+    def _opt_round(value: Any, digits: int = 4) -> Optional[float]:
+        if value is None or isinstance(value, bool):
+            return None
+        try:
+            parsed = float(value)
+        except (TypeError, ValueError):
+            return None
+        return round(parsed, digits) if math.isfinite(parsed) else None
+
+    price = _opt_round(quote.get("price"), 4)
+    return {
+        "symbol": symbol,
+        "price": price,
+        "previous_close": _opt_round(quote.get("previous_close"), 4),
+        "change": _opt_round(quote.get("change"), 4),
+        "change_pct": _opt_round(quote.get("change_pct"), 4),
+        "as_of": quote.get("as_of"),
+        "source": quote.get("source"),
+        "quote_status": quote.get("quote_status"),
+        "delay_minutes": quote.get("delay_minutes"),
+        "unit": quote.get("unit") or ("USD/lb" if symbol.upper() == "HG=F" else None),
+        "error": None if price is not None else "No price data",
+    }
 
 
 @app.get(
     "/api/live-price",
-    summary="Get canonical copper futures price",
+    summary="Get canonical copper futures quote",
     description=(
-        "Returns the canonical CopperMind target price. The project standard is "
+        "Returns the canonical CopperMind target quote with honest source, "
+        "previous close, delta, timestamp, and delay/status metadata. "
         "COMEX copper futures via HG=F; no spot XCU/USD substitution is applied."
     )
 )
@@ -1019,41 +1099,41 @@ async def get_live_price(
     symbol: str = Query(default=TARGET_SYMBOL, description="Canonical CopperMind symbol")
 ):
     """
-    Get the current canonical target price.
-
-    The helper enforces exact-instrument lookup: HG=F uses yfinance first and
-    falls back to the latest DB close. Spot XCU/USD is no longer used by the UI.
+    Get the current canonical target quote with provenance metadata.
     """
     now_mono = time.monotonic()
     cached_entry = _LIVE_PRICE_CACHE.get(symbol)
     if cached_entry is not None and (now_mono - cached_entry[0]) < _LIVE_PRICE_CACHE_TTL_S:
-        cached_price = cached_entry[1]
-        return {
-            "symbol": symbol,
-            "price": round(float(cached_price), 4) if cached_price is not None else None,
-            "error": None if cached_price is not None else "No price data",
-        }
+        return _format_live_price_response(symbol, cached_entry[1])
 
-    def _load_price() -> Optional[float]:
+    def _load_quote() -> dict:
         # yfinance is blocking; keep it off the event loop.
-        from app.inference import get_current_price
+        from app.inference import get_current_quote
 
         with SessionLocal() as session:
-            return get_current_price(session, symbol)
+            return get_current_quote(session, symbol)
 
     try:
-        price = await run_in_threadpool(_load_price)
+        quote = await run_in_threadpool(_load_quote)
         if len(_LIVE_PRICE_CACHE) > 64:
             _LIVE_PRICE_CACHE.clear()
-        _LIVE_PRICE_CACHE[symbol] = (now_mono, price)
-        return {
-            "symbol": symbol,
-            "price": round(float(price), 4) if price is not None else None,
-            "error": None if price is not None else "No price data",
-        }
+        _LIVE_PRICE_CACHE[symbol] = (now_mono, quote)
+        return _format_live_price_response(symbol, quote)
     except Exception as e:
         logger.error("Canonical live price error: %s", e)
-        return {"price": None, "error": "API error"}
+        return {
+            "symbol": symbol,
+            "price": None,
+            "previous_close": None,
+            "change": None,
+            "change_pct": None,
+            "as_of": None,
+            "source": "unavailable",
+            "quote_status": "UNAVAILABLE",
+            "delay_minutes": None,
+            "unit": "USD/lb" if symbol.upper() == "HG=F" else None,
+            "error": "API error",
+        }
 
 
 # =============================================================================
@@ -1084,16 +1164,23 @@ async def websocket_live_price(
     canonical_symbol = canonicalize_instrument_symbol(symbol)
     yahoo_symbol = resolve_provider_symbol(canonical_symbol, "yahoo_websocket")
     yahoo_ws_url = "wss://streamer.finance.yahoo.com/?version=2"
+    unit = "USD/lb" if canonical_symbol.upper() == "HG=F" else None
+    last_previous_close: Optional[float] = None
 
     def _as_float(value):
         try:
-            return float(value) if value is not None else None
+            if value is None or isinstance(value, bool):
+                return None
+            parsed = float(value)
+            return parsed if math.isfinite(parsed) else None
         except (TypeError, ValueError):
             return None
 
     def _as_int(value):
         try:
-            return int(value) if value is not None else None
+            if value is None or isinstance(value, bool):
+                return None
+            return int(value)
         except (TypeError, ValueError):
             return None
 
@@ -1103,26 +1190,49 @@ async def websocket_live_price(
                 "symbol": canonical_symbol,
                 "provider_symbol": yahoo_symbol,
                 "provider": "yahoo_finance",
+                "unit": unit,
                 **payload,
             }
         )
 
     async def send_initial_snapshot():
-        from app.inference import get_current_price
+        nonlocal last_previous_close
+        from app.inference import get_current_quote
 
-        def read_price():
+        def read_quote():
             with SessionLocal() as session:
-                return get_current_price(session, canonical_symbol)
+                return get_current_quote(session, canonical_symbol)
 
-        price = await asyncio.to_thread(read_price)
+        quote = await asyncio.to_thread(read_quote)
+        price = _as_float(quote.get("price"))
         if price is not None:
+            last_previous_close = _as_float(quote.get("previous_close"))
+            as_of = quote.get("as_of")
+            ts_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+            if isinstance(as_of, str) and as_of:
+                try:
+                    parsed_dt = datetime.fromisoformat(as_of.replace("Z", "+00:00"))
+                    if parsed_dt.tzinfo is None:
+                        parsed_dt = parsed_dt.replace(tzinfo=timezone.utc)
+                    ts_ms = int(parsed_dt.timestamp() * 1000)
+                except ValueError:
+                    pass
+            change = _as_float(quote.get("change"))
+            change_pct = _as_float(quote.get("change_pct"))
             ws_machine.transition(LivePriceWsPhase.INITIAL_SNAPSHOT)
             await send_payload(
                 {
-                    "price": round(float(price), 4),
-                    "timestamp": int(datetime.now(timezone.utc).timestamp() * 1000),
+                    "price": round(price, 4),
+                    "previous_close": round(last_previous_close, 4) if last_previous_close is not None else None,
+                    "change": round(change, 4) if change is not None else None,
+                    "change_percent": round(change_pct, 4) if change_pct is not None else None,
+                    "change_pct": round(change_pct, 4) if change_pct is not None else None,
+                    "as_of": as_of,
+                    "timestamp": ts_ms,
                     "received_at": datetime.now(timezone.utc).isoformat(),
-                    "source": "yfinance_snapshot",
+                    "source": quote.get("source") or "yfinance_snapshot",
+                    "quote_status": quote.get("quote_status") or "SETTLED",
+                    "delay_minutes": quote.get("delay_minutes"),
                     "error": None,
                 }
             )
@@ -1132,6 +1242,7 @@ async def websocket_live_price(
             await websocket.receive_text()
 
     async def stream_yahoo_prices():
+        nonlocal last_previous_close
         decoder = yf.AsyncWebSocket(verbose=False)
 
         while True:
@@ -1166,19 +1277,44 @@ async def websocket_live_price(
                         if price is None:
                             continue
 
+                        change = _as_float(decoded.get("change"))
+                        change_pct = _as_float(decoded.get("change_percent"))
+                        if change is not None and (price - change) > 0:
+                            last_previous_close = round(price - change, 4)
+                        prev_close = last_previous_close
+
+                        raw_ts = _as_int(decoded.get("time"))
+                        as_of = None
+                        if raw_ts is not None and raw_ts > 0:
+                            try:
+                                as_of = datetime.fromtimestamp(raw_ts / 1000.0, tz=timezone.utc).isoformat()
+                            except (OSError, OverflowError, ValueError):
+                                as_of = None
+                        market_hours = decoded.get("market_hours")
+                        quote_status = (
+                            "SETTLED"
+                            if str(market_hours or "").upper() in {"CLOSED", "POSTPOST", "PREPRE"}
+                            else "LIVE"
+                        )
+
                         ws_machine.transition(LivePriceWsPhase.STREAMING)
                         await send_payload(
                             {
                                 "price": price,
-                                "timestamp": _as_int(decoded.get("time")),
+                                "previous_close": prev_close,
+                                "timestamp": raw_ts,
+                                "as_of": as_of,
                                 "received_at": datetime.now(timezone.utc).isoformat(),
                                 "source": "yahoo_finance_websocket",
-                                "change": _as_float(decoded.get("change")),
-                                "change_percent": _as_float(decoded.get("change_percent")),
+                                "quote_status": quote_status,
+                                "delay_minutes": 0,
+                                "change": change,
+                                "change_percent": change_pct,
+                                "change_pct": change_pct,
                                 "day_volume": _as_float(decoded.get("day_volume")),
                                 "day_high": _as_float(decoded.get("day_high")),
                                 "day_low": _as_float(decoded.get("day_low")),
-                                "market_hours": decoded.get("market_hours"),
+                                "market_hours": market_hours,
                                 "error": None,
                             }
                         )
@@ -1367,11 +1503,8 @@ def get_commentary(
 
 
 # =============================================================================
-# Root redirect (optional convenience)
+# TFT-ASRO Snapshot Serving Helpers
 # =============================================================================
-
-_tft_cache: dict = {}
-_TFT_CACHE_TTL_S = 300  # 5 minutes
 
 
 
@@ -2009,15 +2142,18 @@ def get_pipeline_run_status(
 @app.get(
     "/api/analysis/consensus",
     response_model=ConsensusSignal,
-    summary="Get consensus signal",
+    deprecated=True,
+    summary="Get legacy consensus signal (deprecated)",
     description=(
-        "Combines the latest XGBoost 1D diagnostic snapshot and fresh, healthy "
-        "TFT-ASRO primary 5D weekly snapshot into a directional consensus."
+        "Legacy read-only diagnostic contract combining 1D XGBoost and fresh, healthy "
+        "TFT-ASRO primary 5D weekly snapshots. Isolated from primary 5D Desk, Cuprum, and Commentary paths."
     ),
 )
 def get_consensus(
+    response: Response,
     symbol: str = Query(default=TARGET_SYMBOL, description="Trading symbol")
 ):
+    response.headers["X-CopperMind-Legacy-Contract"] = "t+1-5d-legacy-consensus"
     import math
     from app.models import TFTPredictionSnapshot
     from deep_learning.inference.predictor import ensemble_directional_vote

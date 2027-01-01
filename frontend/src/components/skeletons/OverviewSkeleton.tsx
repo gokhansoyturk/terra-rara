@@ -1,4 +1,5 @@
 import { Globe } from 'lucide-react';
+import { COPPER_INSTRUMENT } from '../../config/instruments';
 import { usePreferences } from '../../contexts/PreferencesContext';
 import { SkeletonBone } from './SkeletonBone';
 
@@ -38,7 +39,7 @@ export function OverviewSkeleton() {
           <div className="cm-entity-identity">
             <div className="cm-entity-title-group">
               <span className="cm-entity-title cm-display-serif">{t('header.entityTitle')}</span>
-              <span className="cm-entity-ticker">HG=F · USD/lb</span>
+              <span className="cm-entity-ticker">{COPPER_INSTRUMENT.canonicalSymbol} · {COPPER_INSTRUMENT.unit}</span>
             </div>
             <div className="cm-entity-spot">
               <SkeletonBone className="h-5 w-20" rounded="md" />

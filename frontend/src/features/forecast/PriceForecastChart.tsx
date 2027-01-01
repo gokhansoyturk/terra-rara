@@ -1,5 +1,6 @@
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { Area, CartesianGrid, ComposedChart, Line, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
+import { COPPER_INSTRUMENT } from '../../config/instruments';
 import type { HistoryDataPoint, Tactical5DScenarioBlock, TFTAnalysisResponse } from '../../types';
 import { chartTokens as theme } from '../../design/chart-tokens';
 import { DataTable } from '../../components/ui/DataTable';
@@ -99,7 +100,7 @@ export function PriceTooltip({ active, payload, corridorMode, onActiveRowChange 
       : t('chart.holdZone');
   const horizonTag = row.isForecast
     ? (finite(row.day) ? t('focus.dayForecast', { day: row.day }) : t('focus.forecastUsd'))
-    : 'USD / lb';
+    : COPPER_INSTRUMENT.unit;
 
   return (
     <div className="cm-chart-tooltip w-[min(18.5rem,80vw)] rounded-lg border border-[var(--cm-border)] bg-[var(--cm-surface)]/95 px-3.5 py-2.5 text-xs text-[var(--cm-text)] shadow-lg backdrop-blur-md">

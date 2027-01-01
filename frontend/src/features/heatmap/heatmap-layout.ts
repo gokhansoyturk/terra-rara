@@ -5,6 +5,7 @@ import {
   type HierarchyRectangularNode,
 } from 'd3-hierarchy';
 import {
+  formatNumber,
   formatPercent,
   formatPrice as formatLocalePrice,
   type Locale,
@@ -23,6 +24,10 @@ export interface HeatmapData {
   category?: string;
   sourceTag?: string;
   instrumentType?: string;
+  currency?: string | null;
+  quoteUnit?: string | null;
+  dailyVolPct?: number | null;
+  change3mPct?: number | null;
   sector?: string | null;
   industry?: string | null;
   exchange?: string | null;
@@ -240,6 +245,8 @@ function charAdvance(char: string): number {
   if ('IJ1'.includes(char)) return 0.4;
   if (char === '%') return 0.88;
   if (char === '$') return 0.64;
+  if (char === '£' || char === '€') return 0.64;
+  if (char === 'ł') return 0.42;
   if (char === '+') return 0.62;
   if (char === '-' || char === '\u2212') return 0.44;
   if (char === '.' || char === ',' || char === ':') return 0.3;
@@ -262,10 +269,78 @@ export function formatTileChange(change: number | undefined, locale: Locale = 'e
   return formatPercent(locale, value, 2, { signed: true, isRatio: false });
 }
 
-export function formatTilePrice(price: number | null | undefined, locale: Locale = 'en'): string | null {
+const SUFFIX_CURRENCY_FALLBACK: ReadonlyArray<readonly [string, string]> = [
+  ['.L', 'GBp'],
+  ['.TO', 'CAD'],
+  ['.HK', 'HKD'],
+  ['.AX', 'AUD'],
+  ['.WA', 'PLN'],
+  ['.ST', 'SEK'],
+];
+
+const YIELD_SYMBOL_RE = /^\^(TNX|TYX|FVX|IRX)$/i;
+
+export function formatTilePrice(
+  price: number | null | undefined,
+  locale: Locale = 'en',
+  instrument?: Pick<HeatmapData, 'name' | 'currency' | 'quoteUnit' | 'instrumentType' | 'category'>,
+): string | null {
   if (price == null || !Number.isFinite(price)) return null;
   const digits = Math.abs(price) < 1 ? 4 : 2;
-  return formatLocalePrice(locale, price, digits);
+  if (!instrument) {
+    return formatLocalePrice(locale, price, digits);
+  }
+
+  const sym = (instrument.name || '').trim().toUpperCase();
+  const unit = instrument.quoteUnit;
+  if (unit === 'yield_pct' || YIELD_SYMBOL_RE.test(sym)) {
+    return `${formatNumber(locale, price, 2)}%`;
+  }
+  if (unit === 'index_pts' || sym === 'DX-Y.NYB' || sym.startsWith('^')) {
+    return formatNumber(locale, price, 2);
+  }
+  if (
+    unit === 'fx_rate' ||
+    sym.endsWith('=X') ||
+    (instrument.instrumentType || '').toLowerCase() === 'currency'
+  ) {
+    return formatNumber(locale, price, Math.abs(price) < 10 ? 4 : 2);
+  }
+
+  const explicitCcy = instrument.currency?.trim();
+  const suffixCcy = SUFFIX_CURRENCY_FALLBACK.find(([suffix]) => sym.endsWith(suffix))?.[1];
+  const currency = explicitCcy || suffixCcy || 'USD';
+
+  const threshold = 0.5 * 10 ** -digits;
+  const normalized = Math.abs(price) < threshold ? 0 : price;
+  const sign = normalized < 0 ? '-' : '';
+  const absNum = formatNumber(locale, Math.abs(normalized), digits);
+
+  switch (currency) {
+    case 'GBp': {
+      const gbpDigits = Math.abs(price) < 10 ? 2 : 1;
+      const gbpThreshold = 0.5 * 10 ** -gbpDigits;
+      const gbpNormalized = Math.abs(price) < gbpThreshold ? 0 : price;
+      return `${formatNumber(locale, gbpNormalized, gbpDigits)}p`;
+    }
+    case 'GBP':
+      return `${sign}£${absNum}`;
+    case 'CAD':
+      return `${sign}C$${absNum}`;
+    case 'HKD':
+      return `${sign}HK$${absNum}`;
+    case 'AUD':
+      return `${sign}A$${absNum}`;
+    case 'EUR':
+      return `${sign}€${absNum}`;
+    case 'PLN':
+      return `${sign}${absNum} zł`;
+    case 'SEK':
+      return `${sign}${absNum} kr`;
+    case 'USD':
+    default:
+      return formatLocalePrice(locale, price, digits);
+  }
 }
 
 function cellPadding(width: number, height: number): number {
@@ -391,10 +466,10 @@ export function aggregateTinyLeaves(
           (projectedArea < minimumArea ? tiny : kept).push(leaf);
         });
         if (tiny.length < 2) return { ...subgroupNode, children: [...kept, ...tiny] };
-        const weight = tiny.reduce((sum, leaf) => sum + (leaf.weight || 1), 0);
+        const weight = tiny.reduce((sum, leaf) => sum + safeLeafWeight(leaf), 0);
         const weightedChange = tiny.reduce(
-          (sum, leaf) => sum + (leaf.changePercent || 0) * (leaf.weight || 1), 0,
-        ) / Math.max(weight, 1);
+          (sum, leaf) => sum + (leaf.changePercent || 0) * safeLeafWeight(leaf), 0,
+        ) / weight;
         const aggregate: HeatmapData = {
           id: `${subgroupNode.id || subgroupNode.name}-aggregate`,
           name: `+${tiny.length}`,

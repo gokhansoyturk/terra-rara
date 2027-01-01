@@ -1,6 +1,6 @@
 import React, { forwardRef, memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { CategoryAnchor } from './HeatmapTreemap';
-import type { HeatmapData } from './heatmap-layout';
+import { formatTilePrice, type HeatmapData } from './heatmap-layout';
 import { Sparkline } from './Sparkline';
 import { useHeatmapCategoryContext } from '../../hooks/useQueries';
 import { usePreferences } from '../../contexts/PreferencesContext';
@@ -25,10 +25,15 @@ const PeerRow = memo(function PeerRow({
   rowHeight,
   virtualized,
 }: PeerRowProps) {
-  const { t, fmt } = usePreferences();
+  const { readyLocale, t, fmt } = usePreferences();
   const change = item.changePercent || 0;
-  const priceText = item.price == null ? '—' : fmt.num(item.price, item.price < 10 ? 3 : 2, { useGrouping: false });
+  const priceText = formatTilePrice(item.price, readyLocale, item) ?? '—';
   const priceAria = item.price == null ? t('heatmap.priceUnavailable') : priceText;
+  const dirLabel = Math.abs(change) < 0.005
+    ? t('heatmap.dirFlat')
+    : change > 0
+      ? t('heatmap.dirPlus')
+      : t('heatmap.dirMinus');
   return (
     <div
       data-testid="peer-row"
@@ -36,7 +41,7 @@ const PeerRow = memo(function PeerRow({
         name: item.name,
         shortName: item.shortName || t('heatmap.peerFallback'),
         price: priceAria,
-        dir: change >= 0 ? t('heatmap.dirPlus') : t('heatmap.dirMinus'),
+        dir: dirLabel,
         pct: fmt.num(Math.abs(change), 2, { useGrouping: false }),
       })}
       className={`grid grid-cols-[minmax(0,1fr)_64px_52px_54px] items-center gap-1.5 border-b border-white/[0.05] px-2.5 hover:bg-white/[0.055] ${rowIndex % 2 ? 'bg-white/[0.025]' : 'bg-transparent'}`}
@@ -46,7 +51,7 @@ const PeerRow = memo(function PeerRow({
       }}
     >
       <strong className="truncate text-[11px] font-semibold text-slate-100">{item.name}</strong>
-      <Sparkline values={item.sparkline} positive={change >= 0} width={64} height={15} />
+      <Sparkline values={item.sparkline} width={64} height={15} />
       <span className="text-right font-mono text-[10.5px] tabular-nums text-slate-300">{priceText}</span>
       <span className={`text-right font-mono text-[10.5px] font-semibold tabular-nums ${change > 0 ? 'text-emerald-400' : change < 0 ? 'text-rose-400' : 'text-slate-500'}`}>
         {fmt.pct(change, 2, { signed: true, isRatio: false })}
@@ -344,8 +349,8 @@ const HeatmapCategoryPanel = memo(forwardRef<HeatmapCategoryPanelHandle, Props>(
             <strong className={`block truncate font-bold leading-none tracking-wide text-[var(--cm-text)] ${isSheet ? 'text-xs' : 'text-[13px]'}`}>{activeLeaf.name}</strong>
             <span className="mt-0.5 block truncate text-[9px] leading-none text-[var(--cm-muted)]" title={activeLeaf.shortName || activeLeaf.instrumentType || t('heatmap.instrument')}>{activeLeaf.shortName || activeLeaf.instrumentType || t('heatmap.instrument')}</span>
           </div>
-          <Sparkline values={activeLeaf.sparkline} positive={(activeLeaf.changePercent || 0) >= 0} width={64} height={isSheet ? 16 : 20} />
-          <div className="text-right font-mono text-xs tabular-nums text-slate-100">{activeLeaf.price == null ? '—' : fmt.num(activeLeaf.price, activeLeaf.price < 10 ? 3 : 2, { useGrouping: false })}</div>
+          <Sparkline values={activeLeaf.sparkline} width={64} height={isSheet ? 16 : 20} />
+          <div className="text-right font-mono text-xs tabular-nums text-slate-100">{formatTilePrice(activeLeaf.price, readyLocale, activeLeaf) ?? '—'}</div>
           <div className={`text-right font-mono text-xs font-bold tabular-nums ${(activeLeaf.changePercent || 0) > 0 ? 'text-emerald-400' : (activeLeaf.changePercent || 0) < 0 ? 'text-rose-400' : 'text-slate-400'}`}>
             {fmt.pct(activeLeaf.changePercent || 0, 2, { signed: true, isRatio: false })}
           </div>

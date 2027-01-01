@@ -15,7 +15,7 @@ import { MapSkeleton, OverviewSkeleton } from '../components/skeletons/OverviewS
 import { DeskCommandBar } from '../features/dashboard/DeskCommandBar';
 import { resolveCatalystEventRiskLevel, Tactical5DTicket } from '../features/dashboard/Tactical5DTicket';
 import { ResearchBriefPanel } from '../features/dashboard/ResearchBriefPanel';
-import { quoteComparison } from '../utils/quote';
+import { resolveSpotQuote } from '../utils/quote';
 import { usePreferences } from '../contexts/PreferencesContext';
 import { useCuprumFeed } from '../contexts/CuprumContext';
 import { playObservatoryChime } from '../utils/cosmicVision';
@@ -29,12 +29,12 @@ import {
   useCommentary,
   useExplain,
   useHistory,
-  useLivePrice,
   useLongTermOutlook,
   useSentimentSummary,
   useTFTAnalysis,
   useTftModelSummary,
 } from '../hooks/useQueries';
+import { useLiveCopperQuote } from '../hooks/useLiveCopperQuote';
 
 // Lazy-load secondary tab intelligence panels so initial 5D Desk bundle stays lean
 const HeatmapPanel = lazy(() =>
@@ -96,7 +96,7 @@ export const OverviewPage = () => {
   const tftQuery = useTFTAnalysis(DEFAULT_COPPER_SYMBOL);
   const explainQuery = useExplain(DEFAULT_COPPER_SYMBOL);
   const commentaryQuery = useCommentary(DEFAULT_COPPER_SYMBOL);
-  const livePriceQuery = useLivePrice();
+  const livePriceQuery = useLiveCopperQuote(DEFAULT_COPPER_SYMBOL);
   const longTermOutlookQuery = useLongTermOutlook(COPPER_INSTRUMENT.canonicalSymbol);
   const sentimentSummary = useSentimentSummary(7, 6);
   const tftSummary = useTftModelSummary(DEFAULT_COPPER_SYMBOL);
@@ -194,8 +194,12 @@ export const OverviewPage = () => {
     return null;
   }, [history]);
 
-  const quotePrice = livePrice ?? latestHistoryPrice;
-  const quoteChange = quoteComparison(livePrice, latestHistoryPrice);
+  const resolvedQuote = useMemo(
+    () => resolveSpotQuote(livePriceQuery.data, history?.data),
+    [livePriceQuery.data, history?.data],
+  );
+  const quotePrice = resolvedQuote.price;
+  const quoteChange = resolvedQuote.change;
 
   const tftReturn = tftAnalysis?.primary_forecast_return
     ?? tftAnalysis?.weekly_forecast?.expected_return
@@ -275,18 +279,6 @@ export const OverviewPage = () => {
     if (tftSignalDir === 'BEARISH') return (Math.abs(tftReturn) >= strongBand || isStrongSetup) ? 'STRONG_BEARISH' : 'SLIGHT_BEARISH';
     return 'NO_EDGE';
   })();
-  const tftSignalLabel =
-    tftSignalState === 'STRONG_BULLISH'
-      ? t('overview.signalStrongBull')
-      : tftSignalState === 'SLIGHT_BULLISH'
-        ? t('overview.signalSlightBull')
-        : tftSignalState === 'STRONG_BEARISH'
-          ? t('overview.signalStrongBear')
-          : tftSignalState === 'SLIGHT_BEARISH'
-            ? t('overview.signalSlightBear')
-            : tftSignalState === 'NO_EDGE'
-              ? t('overview.signalNoEdge')
-              : t('common.unavailable');
   const tftBiasHeadline = tacticalEnabled && tftReturn !== null
     ? tacticalActive && tacticalStance === 'BULLISH'
       ? t('ticket.biasBullishSetup')
@@ -337,7 +329,6 @@ export const OverviewPage = () => {
           : t('overview.skewBalanced')
       : null;
   const tftRiskLevel = tftAnalysis?.risk_level;
-  const tftRiskPips = tftRiskLevel === 'HIGH' ? 3 : tftRiskLevel === 'MEDIUM' ? 2 : tftRiskLevel === 'LOW' ? 1 : 0;
   const newsSentimentIndex = sentimentSummary.data?.index;
   const catalystRadar = sentimentSummary.data?.catalyst_radar ?? null;
   const volStress = tftAnalysis?.volatility_stress ?? tftAnalysis?.weekly_forecast?.volatility_stress ?? tftAnalysis?.prediction?.volatility_stress ?? null;
@@ -385,7 +376,7 @@ export const OverviewPage = () => {
   const cuprumTelemetry = useMemo(
     () => ({
       activeSymbol: COPPER_INSTRUMENT.canonicalSymbol,
-      trendPct: tftReturn != null ? tftReturn * 100 : (quoteChange?.percent ?? null),
+      trendPct: tftReturn != null ? tftReturn * 100 : (resolvedQuote.change?.percent ?? null),
       conviction: cuprumConviction,
       confidenceScore: tftWeeklyDa ?? null,
       sentimentScore: newsSentimentIndex ?? null,
@@ -394,14 +385,14 @@ export const OverviewPage = () => {
       hasError: cuprumHasHardError,
       quote: {
         symbol: COPPER_INSTRUMENT.canonicalSymbol,
-        price: quotePrice,
-        previous_close: latestHistoryPrice,
-        change: quoteChange?.delta ?? null,
-        change_pct: quoteChange?.percent ?? null,
-        currency: 'USD / lb',
-        as_of: tftReferenceDate ?? null,
+        price: resolvedQuote.price,
+        previous_close: resolvedQuote.previousClose,
+        change: resolvedQuote.change?.delta ?? null,
+        change_pct: resolvedQuote.change?.percent ?? null,
+        currency: resolvedQuote.unit,
+        as_of: resolvedQuote.asOf,
         fetched_at: lastLiveUpdateAt?.toISOString() ?? null,
-        market_status: livePrice != null ? 'LIVE' : 'SETTLED',
+        market_status: resolvedQuote.status,
       },
       forecast: tftAnalysis,
       sentiment: sentimentSummary.data ?? null,
@@ -421,19 +412,14 @@ export const OverviewPage = () => {
       explain,
       isInitialLoad,
       lastLiveUpdateAt,
-      latestHistoryPrice,
-      livePrice,
       longTermOutlookQuery.data,
       newsSentimentIndex,
-      quoteChange?.delta,
-      quoteChange?.percent,
-      quotePrice,
+      resolvedQuote,
       sentimentSummary.data,
       tftAnalysis,
       tftBaselineIsStale,
       tftDegraded,
       tftDirection,
-      tftReferenceDate,
       tftReturn,
       tftSignalDir,
       tftWeeklyDa,
@@ -478,6 +464,9 @@ export const OverviewPage = () => {
         latestHistoryPrice={latestHistoryPrice}
         livePrice={livePrice}
         quoteChange={quoteChange}
+        quoteStatus={resolvedQuote.status}
+        quoteAsOf={resolvedQuote.asOf}
+        unitLabel={resolvedQuote.unit}
         stressValue={volStress?.enabled ? volStressLabel : (tftRiskLevel ? t(`risk.${tftRiskLevel}` as 'risk.LOW' | 'risk.MEDIUM' | 'risk.HIGH') : '—')}
         stressBadge={volStress?.risk_budget_mult != null ? fmt.pct(volStress.risk_budget_mult, 0) : 'RISK'}
         stressTooltip={volStressTooltip}
@@ -531,7 +520,6 @@ export const OverviewPage = () => {
               tftDegraded={tftDegraded}
               tftDegradedMessage={tftDegradedMessage}
               tftSignalDir={tftSignalDir}
-              tftSignalLabel={tftSignalLabel}
               tftBiasHeadline={tftBiasHeadline}
               tftReturn={tftReturn}
               tftWeeklyQ10={tftWeeklyQ10}
@@ -545,7 +533,6 @@ export const OverviewPage = () => {
               tftAnomaly={tftAnomaly}
               coneSkewRatio={coneSkewRatio}
               coneSkewBadge={coneSkewBadge}
-              tftRiskPips={tftRiskPips}
               qMedianMarkerPct={qMedianMarkerPct}
               qZeroMarkerPct={qZeroMarkerPct}
               volStress={volStress}

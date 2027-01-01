@@ -16,7 +16,12 @@ import {
   type TileTierPlan,
 } from './heatmap-layout';
 import { CompanyLogo } from './CompanyLogo';
-import { getColorForChange, type MarketSession } from './heatmap-utils';
+import {
+  getColorForChange,
+  getInstrumentMarketSession,
+  isNonUsCashInstrument,
+  type MarketSession,
+} from './heatmap-utils';
 import './HeatmapTiles.css';
 
 const LOGO_INSTRUMENT_TYPES = new Set(['equity', 'etf', 'mutualfund']);
@@ -247,7 +252,15 @@ export const LeafTiles = memo(function LeafTiles({
     const tileScale = minimumScaleForSize(cellWidth, cellHeight, MIN_TILE_SIZE, MIN_TILE_SIZE, MIN_TILE_SIZE ** 2);
     const change = item.changePercent || 0;
     const changeText = formatTileChange(item.changePercent, readyLocale);
-    const priceText = item.aggregateCount ? null : formatTilePrice(item.price, readyLocale);
+    const priceText = item.aggregateCount ? null : formatTilePrice(item.price, readyLocale, item);
+    const effectiveSession = isNonUsCashInstrument(item)
+      ? getInstrumentMarketSession(item)
+      : marketSession;
+    const dirLabel = Math.abs(change) < 0.005
+      ? t('heatmap.dirFlat')
+      : change > 0
+        ? t('heatmap.dirPlus')
+        : t('heatmap.dirMinus');
     const subjectText = item.aggregateCount
       ? t('heatmap.smallerInstruments', { count: item.aggregateCount })
       : `${item.name}, ${item.shortName || ''}`;
@@ -282,8 +295,8 @@ export const LeafTiles = memo(function LeafTiles({
         tabIndex={0}
         aria-label={t('heatmap.leafTileAria', {
           subject: subjectText,
-          price: item.price == null ? t('heatmap.priceUnavailable') : fmt.price(item.price, Math.abs(item.price) < 1 ? 4 : 2),
-          dir: change >= 0 ? t('heatmap.dirPlus') : t('heatmap.dirMinus'),
+          price: priceText ?? t('heatmap.priceUnavailable'),
+          dir: dirLabel,
           pct: fmt.num(Math.abs(change), 2, { useGrouping: false }),
         })}
         className={`cm-hm-leaf-tile outline-none focus-visible:z-10 focus-visible:ring-2 focus-visible:ring-white ${zoom > 1 ? 'cursor-grab' : 'cursor-crosshair'}`}
@@ -292,7 +305,7 @@ export const LeafTiles = memo(function LeafTiles({
           top: leaf.y0,
           width: cellWidth,
           height: cellHeight,
-          backgroundColor: getColorForChange(item.changePercent, marketSession),
+          backgroundColor: getColorForChange(item.changePercent, effectiveSession, item.dailyVolPct),
           visibility: tileScale <= layerScale ? 'visible' : 'hidden',
         }}
       >
