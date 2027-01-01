@@ -87,9 +87,11 @@ export const MetalsTickerStrip = memo(function MetalsTickerStrip({ onSelectMap }
     );
   }, [heatmapQuery?.data]);
 
+  const needsFallback = heatmapQuotes.length < PRIORITY_SYMBOLS.length;
+
   // Fallback to lightweight cached /api/market-prices whenever any priority ticker is absent from heatmap cache.
   useEffect(() => {
-    if (heatmapQuotes.length >= PRIORITY_SYMBOLS.length || typeof window === 'undefined') return;
+    if (!needsFallback || typeof window === 'undefined') return;
     let active = true;
     fetchMarketPrices()
       .then((res) => {
@@ -115,7 +117,7 @@ export const MetalsTickerStrip = memo(function MetalsTickerStrip({ onSelectMap }
     return () => {
       active = false;
     };
-  }, [heatmapQuotes.length]);
+  }, [needsFallback]);
 
   const quotes = useMemo<TickerQuote[]>(() => {
     const merged = new Map<string, TickerQuote>();

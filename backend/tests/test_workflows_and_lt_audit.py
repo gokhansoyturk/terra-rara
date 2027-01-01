@@ -49,6 +49,17 @@ def test_all_workflows_parse_with_names_timeouts_and_valid_pip_caches() -> None:
         assert isinstance(name, str) and name.strip(), f"{filename} must define a non-empty name"
         _workflow_on(doc)
 
+        if "concurrency" in doc:
+            concurrency = doc["concurrency"]
+            if isinstance(concurrency, dict):
+                assert set(concurrency.keys()) <= {"group", "cancel-in-progress"}, (
+                    f"{filename} has invalid concurrency keys: {set(concurrency.keys())}"
+                )
+                group = concurrency.get("group")
+                assert isinstance(group, str) and group.strip(), (
+                    f"{filename} concurrency.group must be a non-empty string"
+                )
+
         jobs = doc.get("jobs")
         assert isinstance(jobs, dict) and jobs, f"{filename} must define at least one job"
         for job_id, job in jobs.items():

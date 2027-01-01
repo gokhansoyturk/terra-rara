@@ -27,16 +27,16 @@ env:
   MODEL_DIR: /tmp/models
   PYTHONHASHSEED: "42"
   HF_XET_HIGH_PERFORMANCE: "1"
-
-concurrency:
-  group: tft-deterministic-validation
-  cancel-in-progress: false
   CUBLAS_WORKSPACE_CONFIG: ":4096:8"
   OMP_NUM_THREADS: "1"
   MKL_NUM_THREADS: "1"
   TFT_DATA_AS_OF: ${{ github.event.inputs.data_as_of || '' }}
   TFT_FEATURE_SNAPSHOT_PATH: /tmp/models/tft/feature_snapshot.pkl
   TFT_EXPECTED_DATA_SNAPSHOT_SHA: ${{ github.event.inputs.expected_data_snapshot_sha || '' }}
+
+concurrency:
+  group: tft-deterministic-validation
+  cancel-in-progress: false
 
 jobs:
   deterministic-weekly-validation:
